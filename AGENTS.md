@@ -7,7 +7,14 @@ Modelled on `../matte-jellyfin`; read it before inventing a pattern.
 
 ## Layout
 
-- `src/main.rs`: the state and the screens.
+- `src/main.rs`: the state and the screens (PCs, pairing, games).
+- `src/backend.rs`: what a streaming protocol gives the screens
+  (`StreamBackend`): Moonlight now, others later.
+- `src/moonlight/`: nvhttp (`http.rs`: GETs, TLS with a pinned server
+  certificate; `nvhttp.rs`: the XML), mDNS (`discover.rs`), the client's
+  identity, pairing through moonlight-sys; `fake.rs`, a fake Sunshine that
+  pairs for real, for tests.
+- `src/demo.rs`: the made-up PC of headless runs; `src/store.rs`: `hosts.json`.
 - `src/platform.rs`: Matte's `examples/hello-sandboxed/src/platform.rs`,
   copied unchanged (kept out of rustfmt). Never edit it here.
 - `moonlight-sys/`: moonlight-common-c (with its enet and nanors) and
@@ -59,7 +66,11 @@ Nix's compiler wrapper warns about `_FORTIFY_SOURCE` in debug builds: noise.
 - Conventional Commits; a `CHANGELOG.md` line under *Unreleased* per PR.
 - English for code, comments and docs; comments say why.
 - Every call to the system is best effort: log and go on.
-- Never contact a real PC in tests: headless runs and fakes only.
-- Give moonlight-common-c an IP address, never a host name: the payload
-  is static, and a static glibc resolves no names (no NSS in the
-  sandbox). The app resolves names itself (mDNS, its own DNS lookups).
+- Never contact a real PC in tests: headless runs and fakes only. Headless
+  runs use `demo.rs`; its pairing ends at the script's `pin` step, and
+  `text:<address>` types on the system keyboard.
+- Names resolve in the sandbox through DNS only: a static glibc (2.34 and
+  later) carries its DNS resolver and reads `/etc/resolv.conf`, which
+  Matte gives an app with `network` (decision 0037); the linker's
+  `getaddrinfo` warning is generic. There is no nss-mdns: a `.local` name
+  comes from the app's own mDNS browsing, as an address.

@@ -17,6 +17,14 @@ members = ["moonlight-sys"]
 [dependencies]
 # moonlight-common-c, the Moonlight protocol, built into the app.
 moonlight-sys = { path = "moonlight-sys" }
+# TLS with a client certificate and a pinned server certificate, to talk to
+# the PC; built from source like the copy moonlight-sys links (the same
+# openssl-sys, so one libcrypto).
+openssl = { version = "0.10", features = ["vendored"] }
+# The PC's answers (nvhttp) are small XML documents.
+roxmltree = "0.21"
+# PCs on the network: Sunshine announces _nvstream._tcp.
+mdns-sd = "0.23"
 # Matte's crates, at the commit of Matte this release is built against.
 # Until the game streaming work (controllers in full, realtime streams,
 # the TV's game mode) is on Matte's main, that is the integration branch

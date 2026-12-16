@@ -2,7 +2,9 @@
 """Check Game Stream inside Matte, in QEMU (headless): install it from the
 local OCI layout tools/oci.sh made, open it from Home, plug a DualSense made
 through uhid (Matte's smoke fixture), and check the app has it, then that
-Back leaves. Screenshots go to <out>.
+Back leaves. Then the network: a made-up PC on this machine (QEMU's
+10.0.2.2) answers /serverinfo, the app asks it from its sandbox and lists
+it. Screenshots go to <out>.
 
   tools/qemu-check.py <matte> <images> <oci> <out>
     <matte>   a Matte checkout at the commit Cargo.toml pins (its tools/)
@@ -11,7 +13,7 @@ Back leaves. Screenshots go to <out>.
 
 Run it where Matte's tools/qemu-apps.py runs (python3, QEMU).
 """
-import os, re, subprocess, sys, tarfile, time
+import http.server, os, re, subprocess, sys, tarfile, threading, time
 if len(sys.argv) != 5 or sys.argv[1] in ("-h", "--help"):
     print(__doc__.strip())
     sys.exit(0 if sys.argv[1:2] in (["-h"], ["--help"]) else 2)
@@ -21,6 +23,26 @@ VERSION = subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)
 os.makedirs(OUT, exist_ok=True)
 QMP = os.path.join(OUT, "qmp.sock"); SERIAL = os.path.join(OUT, "serial.log")
 failures = []
+
+# A made-up PC: what Sunshine answers an unpaired client. The VM reaches
+# this machine's 127.0.0.1 at 10.0.2.2.
+asked = []
+class FakePc(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        asked.append(self.path)
+        body = (b'<?xml version="1.0" encoding="utf-8"?><root status_code="200"><hostname>QEMU-HOST-PC</hostname>'
+                b'<appversion>7.1.431.-1</appversion><uniqueid>QEMU-HOST-0001</uniqueid><HttpsPort>47984</HttpsPort>'
+                b'<mac>00:00:00:00:00:00</mac><PairStatus>0</PairStatus><state>SUNSHINE_SERVER_FREE</state></root>')
+        self.send_response(200 if self.path.startswith("/serverinfo?") else 404)
+        self.send_header("Content-Type", "application/xml")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+pc = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakePc)
+threading.Thread(target=pc.serve_forever, daemon=True).start()
+PC = f"10.0.2.2:{pc.server_address[1]}"
 # The QMP client and helpers of Matte's smoke test.
 src = open(os.path.join(TOOLS, "qemu-smoke.py")).read()
 ns = {"OUT": OUT, "SERIAL": SERIAL, "failures": failures, "GPU": None}
@@ -83,6 +105,24 @@ try:
     ok, at = sh("matte-appctl logs dev.catsuri33.stream | tail -8; echo 'lo''gs'", "logs", 10)
     text = serial_text()[at:]
     check(re.search(r"stream: controller \d+: .*DualSense.* \(player 1\)", text) is not None, "the app got the DualSense as player 1")
+    # The network, from the sandbox: a PC the app knows (as if added by
+    # address) is asked again when the app opens.
+    ok, at = sh("echo dir=$(dirname $(dirname $(find /data -path '*/moonlight/uniqueid' 2>/dev/null | head -1)))", "dir=/", 10)
+    m = re.search(r"dir=(/\S+)", serial_text()[at:])
+    check(m is not None, "the app's data folder")
+    if m:
+        hosts = '[{"id":"QEMU-HOST-0001","name":"PC","address":"' + PC + '"}]'
+        sh(f"printf '%s' '{hosts}' > {m.group(1)}/hosts.json; chmod 666 {m.group(1)}/hosts.json; echo 'writ''ten'", "written", 10)
+        at = mark()
+        q.key("home", *["left"] * 10, "ret")
+        check(wait_re(r"dev\.catsuri33\.stream drew its first frame", 20, at), "Game Stream opened again")
+        deadline = time.time() + 10
+        while not asked and time.time() < deadline:
+            time.sleep(0.2)
+        check(any(p.startswith("/serverinfo?uniqueid=") for p in asked), f"the app asked the PC at {PC} from its sandbox")
+        time.sleep(1)
+        q.shot("stream-pc")
+        q.key("esc")
 finally:
     try:
         qemu.stdin.write(b"\npoweroff -f\n"); qemu.stdin.flush(); qemu.wait(10)

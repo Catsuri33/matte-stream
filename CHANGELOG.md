@@ -13,3 +13,11 @@ follow [Semantic Versioning](https://semver.org/).
   CI, and releases to ghcr.io as a signed OCI artifact.
 - moonlight-common-c, the Moonlight protocol library, built into the app
   statically with expat and OpenSSL (`moonlight-sys`).
+- PCs: found on the network (mDNS) or added by address, and kept. Pairing
+  by PIN, after which the PC's certificate is pinned: only that PC is
+  talked to over TLS. A paired PC's games, listed.
+
+### Fixed
+
+- moonlight-sys: expat 2.11's sources in full (`xcs.c`, its random
+  sources): pairing parses XML with it.

@@ -1,0 +1,164 @@
+//! What the app needs from a game streaming protocol, whichever it is:
+//! Moonlight (Sunshine, GeForce Experience) now, others later. The screens
+//! only know this; `moonlight` implements it, and `demo` for headless runs.
+//!
+//! Every call blocks (network): the app makes them off the UI thread.
+
+use serde::{Deserialize, Serialize};
+use std::net::{Shutdown, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+
+/// A PC the app knows: added by address or found on the network.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    /// The PC's own id (its `uniqueid`): the same PC whatever its address.
+    pub id: String,
+    pub name: String,
+    /// As typed or found: a name or an IP address, with `:port` if it isn't
+    /// the protocol's usual one.
+    pub address: String,
+    /// The PC's certificate, kept from pairing: only a PC that holds its
+    /// key is talked to over TLS. `None`: not paired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_cert: Option<String>,
+    /// For Wake-on-LAN, later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    /// The port for requests over TLS, as the PC said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub https_port: Option<u16>,
+    /// What the app last learnt; never saved.
+    #[serde(skip)]
+    pub status: Status,
+}
+
+impl Host {
+    pub fn paired(&self) -> bool {
+        self.server_cert.is_some()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Status {
+    /// Not asked yet since the app started.
+    #[default]
+    Unknown,
+    /// It didn't answer: why, for the screen.
+    Offline(String),
+    /// It answered. `paired`: it knows this TV now (it may have forgotten
+    /// it since pairing). `current_game`: the game it streams, 0 if none.
+    Online { paired: bool, current_game: u32 },
+}
+
+/// A game the PC offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Game {
+    pub id: u32,
+    pub name: String,
+    pub hdr: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// No answer, refused, or the connection broke.
+    Network(String),
+    /// The PC isn't the one paired (its certificate changed), or it refused
+    /// this TV's.
+    Tls(String),
+    /// An answer that doesn't follow the protocol.
+    Protocol(String),
+    /// The PC answered with an error status.
+    Refused(u32, String),
+    /// The PIN typed on the PC isn't the one shown.
+    WrongPin,
+    /// The PC is pairing with another device.
+    Busy,
+    /// The user stopped it.
+    Cancelled,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Network(e) => write!(f, "it doesn't answer ({e})"),
+            Error::Tls(e) => write!(f, "it isn't the PC this TV paired with ({e})"),
+            Error::Protocol(e) => write!(f, "it answered something unexpected ({e})"),
+            Error::Refused(code, msg) if msg.is_empty() => write!(f, "it refused (error {code})"),
+            Error::Refused(code, msg) => write!(f, "it refused: {msg} (error {code})"),
+            Error::WrongPin => write!(f, "the PIN typed on the PC was wrong"),
+            Error::Busy => write!(f, "it is pairing with another device"),
+            Error::Cancelled => write!(f, "cancelled"),
+        }
+    }
+}
+
+/// Stops a call that waits (pairing waits for the PIN as long as it
+/// takes): it closes the call's connection, the call returns
+/// [`Error::Cancelled`].
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<CancelInner>);
+
+#[derive(Default)]
+struct CancelInner {
+    cancelled: AtomicBool,
+    socket: Mutex<Option<TcpStream>>,
+}
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.0.cancelled.store(true, Ordering::SeqCst);
+        if let Some(s) = self.0.socket.lock().unwrap().take() {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// The connection a call waits on: shut when cancelled.
+    pub fn watch(&self, socket: &TcpStream) {
+        let clone = socket.try_clone().ok();
+        *self.0.socket.lock().unwrap() = clone;
+        if self.cancelled() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+/// Stops looking for PCs when dropped.
+pub type Discovery = Box<dyn Send>;
+
+pub trait StreamBackend: Send + Sync {
+    /// Ask a PC who it is and whether it knows this TV. `known`: the PCs
+    /// the app knows; the one with the same id gives what pairing kept,
+    /// whatever address it had.
+    fn probe(&self, address: &str, known: &[Host]) -> Result<Host, Error>;
+
+    /// Look for PCs on the network: each one found is sent as an address
+    /// to [`probe`](Self::probe), until the result is dropped.
+    fn discover(&self, found: Sender<String>) -> Result<Discovery, Error>;
+
+    /// A PIN for the user to type on the PC.
+    fn pairing_pin(&self) -> String;
+
+    /// Pair with the PC (it waits for the PIN to be typed there): the host,
+    /// with what pairing gave.
+    fn pair(&self, host: &Host, pin: &str, cancel: &Cancel) -> Result<Host, Error>;
+
+    /// The games of a paired PC.
+    fn games(&self, host: &Host) -> Result<Vec<Game>, Error>;
+
+    // The cover and Forget are for the next screens (the games as a grid,
+    // a PC's menu): implemented and tested already.
+    /// A game's cover (PNG), from a paired PC.
+    #[allow(dead_code)]
+    fn cover(&self, host: &Host, game: u32) -> Result<Vec<u8>, Error>;
+
+    /// Tell the PC to forget this TV (best effort: the app forgets it
+    /// anyway).
+    #[allow(dead_code)]
+    fn forget(&self, host: &Host) -> Result<(), Error>;
+}
