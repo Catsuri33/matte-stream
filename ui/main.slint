@@ -1,0 +1,66 @@
+// Game Stream's window: the PCs to play from, in Matte's design system
+// (the same tokens and components as Settings and Files).
+
+import { Theme } from "@matte/theme.slint";
+import { SettingRow } from "@matte/types.slint";
+import { ListRow, Hint } from "@matte/components.slint";
+
+export component StreamWindow inherits Window {
+    preferred-width: 1920px;
+    preferred-height: 1080px;
+    background: Theme.ground;
+    in property <[SettingRow]> rows;
+    in property <int> focused-row;
+    // "No controller", "1 controller"...: the controllers the app has.
+    in property <string> controllers;
+
+    VerticalLayout {
+        x: Theme.margin-x;
+        y: Theme.margin-y;
+        width: 1000px;
+        height: root.height - 2 * Theme.margin-y;
+        alignment: start;
+        spacing: 8px;
+        Text {
+            text: "Game Stream";
+            color: Theme.text;
+            font-family: Theme.display-font;
+            font-size: 56px;
+            font-weight: 600;
+        }
+        Text {
+            text: "Play the games of a PC running Sunshine, with your controllers.";
+            color: Theme.text-2;
+            font-family: Theme.ui-font;
+            font-size: 24px;
+        }
+        Rectangle { height: 40px; }
+        for r[i] in root.rows: ListRow {
+            height: 88px;
+            label: r.label;
+            value: r.value;
+            description: r.description;
+            icon: r.icon;
+            kind: r.kind;
+            focused: root.focused-row == i;
+        }
+    }
+
+    HorizontalLayout {
+        x: Theme.margin-x;
+        y: root.height - Theme.margin-y - self.height;
+        width: root.width - 2 * Theme.margin-x;
+        height: 36px;
+        spacing: 32px;
+        Hint { key: "OK"; label: "Choose"; }
+        Hint { key: "Back"; label: "Leave"; }
+        Rectangle { horizontal-stretch: 1; }
+        Text {
+            text: root.controllers;
+            color: Theme.text-3;
+            font-family: Theme.ui-font;
+            font-size: 22px;
+            vertical-alignment: center;
+        }
+    }
+}

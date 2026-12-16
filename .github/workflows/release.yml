@@ -1,0 +1,165 @@
+# On a tag vX.Y.Z: check that Cargo.toml and manifest.json say X.Y.Z, build
+# the static payload for x86_64 and aarch64 (each on its own runner), push
+# each to ghcr.io as an OCI artifact (Matte's docs/apps/oci-publishing.md)
+# tagged X.Y.Z-<arch>, sign each by digest with cosign, then push an OCI
+# index of both, with their platforms, as X.Y.Z and latest: what Matte's
+# App Store installs, picking its box's architecture. Then a GitHub
+# release whose notes are the tag's section of CHANGELOG.md.
+#
+# Secrets: COSIGN_PRIVATE_KEY and COSIGN_PASSWORD, from
+# `cosign generate-key-pair`. The public key (cosign.pub) goes in the
+# repository entries (matte-repo.toml here and Matte's own). The ghcr
+# package must be public.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+# A tag is released once: never cancel a release half-way.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag matches the version
+        run: tools/version.sh "$GITHUB_REF_NAME"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      # Restores the cache that main's CI saved (never saves one: a tag
+      # is built once).
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          shared-key: test-${{ runner.arch }}
+          save-if: "false"
+      - name: Test
+        run: cargo test --locked
+      - uses: ./.github/actions/payload
+        with:
+          arch: ${{ matrix.arch }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: payload-${{ matrix.arch }}
+          path: |
+            payload-${{ matrix.arch }}.tar.zst
+            manifest-${{ matrix.arch }}.json
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: payload-*
+          merge-multiple: true
+      # Third-party actions in this job, which holds the signing key, are
+      # pinned to a commit, never to a tag or branch that could move.
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.3 # the version Matte's tools/cosign-interop.sh passed with
+      - name: Push and sign each architecture, then the index as latest
+        env:
+          COSIGN_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REPO=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/matte-stream
+          VERSION=${GITHUB_REF_NAME#v}
+          echo "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo "$GH_TOKEN" | cosign login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # GHCR shows the description on the package's page; source
+          # links the package to this repository.
+          annotations='{
+            "org.opencontainers.image.title": "Game Stream",
+            "org.opencontainers.image.description": "Game Stream for Matte: play the games of a PC running Sunshine on the TV, with your controllers",
+            "org.opencontainers.image.version": "'"$VERSION"'",
+            "org.opencontainers.image.source": "'"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"'",
+            "org.opencontainers.image.licenses": "GPL-3.0-or-later"
+          }'
+          echo "$annotations" | jq '{"$manifest": .}' > annotations.json
+          umask 077
+          printf '%s' "$COSIGN_KEY" > cosign.key
+          entries='[]'
+          for arch in x86_64 aarch64; do
+            case $arch in x86_64) platform=amd64 ;; aarch64) platform=arm64 ;; esac
+            oras push "$REPO:$VERSION-$arch" \
+              --artifact-type application/vnd.matte.app.v1 \
+              --annotation-file annotations.json \
+              --config manifest-$arch.json:application/vnd.matte.app.config.v1+json \
+              payload-$arch.tar.zst:application/vnd.matte.app.payload.v1.tar+zstd \
+              stream-tile.png:application/vnd.matte.app.banner.v1+png
+            desc=$(oras manifest fetch --descriptor "$REPO:$VERSION-$arch")
+            # All four flags are needed with cosign 3: without
+            # --new-bundle-format=false the box refuses the signature.
+            cosign sign --yes --key cosign.key --tlog-upload=false \
+              --new-bundle-format=false --use-signing-config=false \
+              "$REPO@$(echo "$desc" | jq -r .digest)"
+            entries=$(echo "$entries" | jq --argjson d "$desc" --arg p "$platform" \
+              '. + [{mediaType: $d.mediaType, digest: $d.digest, size: $d.size,
+                     artifactType: "application/vnd.matte.app.v1",
+                     platform: {architecture: $p, os: "linux"}}]')
+            echo "Pushed $REPO:$VERSION-$arch ($(echo "$desc" | jq -r .digest)), signed" >> "$GITHUB_STEP_SUMMARY"
+          done
+          rm -f cosign.key
+          jq -n --argjson m "$entries" --argjson a "$annotations" '{
+            schemaVersion: 2,
+            mediaType: "application/vnd.oci.image.index.v1+json",
+            artifactType: "application/vnd.matte.app.v1",
+            manifests: $m,
+            annotations: $a
+          }' > index.json
+          oras manifest push --media-type application/vnd.oci.image.index.v1+json \
+            "$REPO:$VERSION" index.json
+          oras tag "$REPO:$VERSION" latest
+          echo "Pushed the index $REPO:$VERSION ($(oras resolve "$REPO:$VERSION")), tagged latest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '
+            /^## \[/ { if (found) exit; if (index($0, "[" v "]")) { found = 1; next } }
+            /^\[[^]]+\]: / { if (found) exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "CHANGELOG.md has no section for $version" >&2; exit 1; }
+          {
+            echo
+            echo "### Install"
+            echo
+            echo "From Matte: **App Store** > Game Stream > Install. It runs sandboxed, from \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/matte-stream:$version\`."
+          } >> notes.md
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "Game Stream $GITHUB_REF_NAME" --notes-file notes.md --verify-tag

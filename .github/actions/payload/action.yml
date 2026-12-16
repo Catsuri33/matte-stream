@@ -1,0 +1,27 @@
+# Builds the static payload for one architecture on the current runner
+# (tools/payload.sh), with the toolchain and the release-build cache
+# that CI and the release workflow share: the main branch's CI saves it,
+# everything else (pull requests, tags) restores it.
+name: Build the payload
+description: Static payload and manifest for one architecture, built natively.
+inputs:
+  arch:
+    description: x86_64 or aarch64, the architecture of this runner
+    required: true
+  save-cache:
+    description: Whether to save the build cache at the end of the job
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: payload-${{ inputs.arch }}
+        save-if: ${{ inputs.save-cache }}
+    - name: Install zstd if the image lacks it
+      shell: bash
+      run: command -v zstd >/dev/null || sudo apt-get install -y --no-install-recommends zstd
+    - name: Build the payload
+      shell: bash
+      run: tools/payload.sh ${{ inputs.arch }}

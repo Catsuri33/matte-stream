@@ -1,0 +1,14 @@
+#!/bin/sh
+# Render the README's screenshots headlessly: no system, no PC is ever
+# asked.
+set -eu
+cd "$(dirname "$0")/.."
+cargo build
+out=docs/screenshots
+data=$(mktemp -d)
+trap 'rm -rf "$data"' EXIT
+mkdir -p "$out"
+shot() {
+    target/debug/matte-stream --headless --data "$data/$1" --script "$2 shot:$out/$1.png"
+}
+shot start ""

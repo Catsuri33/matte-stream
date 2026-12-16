@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "dev.catsuri33.stream",
+  "version": "0.1.0",
+  "name": "Game Stream",
+  "entrypoint": ["/app/bin/matte-stream"],
+  "arch": "x86_64",
+  "min_api": { "ui": 1, "lifecycle": 1, "player": 1, "notify": 1 },
+  "permissions": ["network", "input.gamepad"],
+  "limits": { "memory_mib": 256, "pids": 64 },
+  "color": "#3B5BDB",
+  "mono": "Gs"
+}

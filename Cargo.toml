@@ -1,0 +1,43 @@
+[package]
+name = "matte-stream"
+description = "Game Stream for Matte: play the games of a PC running Sunshine on the TV, with your controllers"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Catsuri33/matte-stream"
+readme = "README.md"
+keywords = ["moonlight", "sunshine", "game-streaming", "matte", "tv"]
+categories = ["games"]
+publish = false
+
+[dependencies]
+# Matte's crates, at the commit of Matte this release is built against.
+# Until the game streaming work (controllers in full, realtime streams,
+# the TV's game mode) is on Matte's main, that is the integration branch
+# of a fork that holds it all: integration/game-streaming. Bump the two
+# together.
+matte-sdk = { git = "https://github.com/Catsuri33/tvos", rev = "0d719701c06ebb8fed4e3de556243d9eb00040f2" }
+# The UI draws with Slint's software renderer into the shell's buffers
+# (src/platform.rs): the same version as Matte.
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "renderer-software", "software-renderer-path"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+# Not used directly: loads fontconfig at run time in Slint's font stack
+# instead of linking it. The container has no fontconfig (the UI's fonts
+# are compiled in), so a link-time dependency would keep the app from
+# starting.
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+# Headless runs write their screenshots with it.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+matte-app-build = { git = "https://github.com/Catsuri33/tvos", rev = "0d719701c06ebb8fed4e3de556243d9eb00040f2" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

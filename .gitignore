@@ -1,0 +1,5 @@
+/target
+/dist
+/payload-*.tar.zst
+/manifest-*.json
+/oci
