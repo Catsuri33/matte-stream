@@ -49,6 +49,9 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // The protocol library is in the app from the start: this names the
+    // protocol version it speaks.
+    log::info!("stream: moonlight-common-c, {}", moonlight_sys::launch_query().trim_start_matches('&'));
     let ui = StreamWindow::new().expect("the window");
     ui.set_rows(ModelRc::new(VecModel::from(rows())));
     let mut pads = Pads::default();

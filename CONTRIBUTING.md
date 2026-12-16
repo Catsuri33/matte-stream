@@ -4,13 +4,15 @@ Thanks for helping. Issues and pull requests are welcome.
 
 ## Build and test
 
-You need Rust (stable, at least the `rust-version` in `Cargo.toml`) and
-zstd. The Matte crates are fetched from Git at the commit `Cargo.toml`
-pins.
+You need Rust (stable, at least the `rust-version` in `Cargo.toml`), a C
+compiler, perl and make (for OpenSSL, built from source), and zstd. The
+submodules hold moonlight-common-c and expat: clone with
+`--recurse-submodules`, or run `git submodule update --init --recursive`.
+The Matte crates are fetched from Git at the commit `Cargo.toml` pins.
 
 ```sh
-cargo test                                       # unit tests and headless renders
-cargo clippy --all-targets -- -D warnings
+cargo test --workspace                           # unit tests and headless renders
+cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt
 ```
 
@@ -40,6 +42,23 @@ tools/screenshots.sh                             # regenerate docs/screenshots/
    `ghcr.io/catsuri33/matte-stream` (`X.Y.Z-<arch>`), signs each with the
    `COSIGN_PRIVATE_KEY` secret, and pushes an OCI index of both as `X.Y.Z`
    and `latest`.
+
+## Updating moonlight-common-c or expat
+
+Both are submodules of `moonlight-sys/`, pinned by hand (expat at a release
+tag). After moving moonlight-common-c, regenerate the bindings and commit
+them with it:
+
+```sh
+git -C moonlight-sys/moonlight-common-c checkout <commit>
+git -C moonlight-sys/moonlight-common-c submodule update --init
+tools/bindgen.sh                                 # needs bindgen-cli and libclang
+```
+
+The bindings check the C structs' sizes at compile time, so a header that
+changed under stale bindings fails the build rather than the stream.
+`moonlight-sys/build.rs` follows the library's CMake build: check it
+against `CMakeLists.txt` when a source file comes or goes.
 
 ## Updating the Matte SDK
 

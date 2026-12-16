@@ -18,12 +18,13 @@ and on what Matte gives an app for games:
 
 ![The start screen](docs/screenshots/start.png)
 
-> **Status: early.** This is the app's skeleton. See the roadmap below.
+> **Status: early.** The app's skeleton, with the Moonlight protocol
+> library built in. See the roadmap below.
 
 ## Roadmap
 
 1. ~~The app's skeleton: the start screen, CI, releases~~
-2. moonlight-common-c, built into the app (`moonlight-sys`)
+2. ~~moonlight-common-c, built into the app (`moonlight-sys`)~~
 3. PCs: found on the network or added by address, paired with a PIN, their
    games listed
 4. The screens: PCs, games, settings (resolution, frame rate, bit rate,
@@ -34,11 +35,16 @@ and on what Matte gives an app for games:
 
 ## Build it
 
-You need Rust (stable, at least the `rust-version` in `Cargo.toml`) and
-zstd. Matte's crates are fetched from Git at the commit `Cargo.toml` pins.
+You need Rust (stable, at least the `rust-version` in `Cargo.toml`), a C
+compiler, perl and make (OpenSSL is built from source into the app), and
+zstd. Clone with the submodules: moonlight-common-c and expat are built
+from them. Matte's crates are fetched from Git at the commit `Cargo.toml`
+pins.
 
 ```sh
-cargo test                       # unit tests and headless renders
+git clone --recurse-submodules https://github.com/Catsuri33/matte-stream
+cd matte-stream
+cargo test --workspace           # unit tests and headless renders
 tools/payload.sh x86_64          # the static payload of the OCI artifact
 ```
 

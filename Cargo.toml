@@ -11,7 +11,12 @@ keywords = ["moonlight", "sunshine", "game-streaming", "matte", "tv"]
 categories = ["games"]
 publish = false
 
+[workspace]
+members = ["moonlight-sys"]
+
 [dependencies]
+# moonlight-common-c, the Moonlight protocol, built into the app.
+moonlight-sys = { path = "moonlight-sys" }
 # Matte's crates, at the commit of Matte this release is built against.
 # Until the game streaming work (controllers in full, realtime streams,
 # the TV's game mode) is on Matte's main, that is the integration branch

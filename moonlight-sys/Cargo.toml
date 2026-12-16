@@ -1,0 +1,34 @@
+[package]
+name = "moonlight-sys"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+license = "GPL-3.0-or-later"
+description = "moonlight-common-c (the Moonlight protocol: streaming, input, pairing), built statically with expat and a vendored OpenSSL"
+publish = false
+links = "moonlight-common-c"
+build = "build.rs"
+include = [
+    "build.rs",
+    "src/**",
+    "expat/**",
+    "moonlight-common-c/LICENSE.txt",
+    "moonlight-common-c/src/**",
+    "moonlight-common-c/enet/*.c",
+    "moonlight-common-c/enet/include/**",
+    "moonlight-common-c/enet/LICENSE",
+    "moonlight-common-c/nanors/*.c",
+    "moonlight-common-c/nanors/*.h",
+    "moonlight-common-c/nanors/deps/**",
+    "moonlight-common-c/nanors/LICENSE",
+    "libexpat/expat/lib/**",
+    "libexpat/expat/COPYING",
+]
+
+[dependencies]
+# Only for its build: it builds OpenSSL from source and tells build.rs where
+# the headers are (DEP_OPENSSL_INCLUDE); libcrypto is linked through it.
+openssl-sys = { version = "0.9", features = ["vendored"] }
+
+[build-dependencies]
+cc = "1"

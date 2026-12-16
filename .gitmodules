@@ -1,0 +1,6 @@
+[submodule "moonlight-sys/moonlight-common-c"]
+	path = moonlight-sys/moonlight-common-c
+	url = https://github.com/moonlight-stream/moonlight-common-c
+[submodule "moonlight-sys/libexpat"]
+	path = moonlight-sys/libexpat
+	url = https://github.com/libexpat/libexpat
