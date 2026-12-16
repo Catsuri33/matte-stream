@@ -70,7 +70,9 @@ fn main() {
         .compile("enet");
 
     cc::Build::new()
-        .files(sources(&expat, &["xmlparse.c", "xmlrole.c", "xmltok.c"]))
+        // expat's CMakeLists.txt (_EXPAT_C_SOURCES), for the configuration
+        // in expat/expat_config.h: getrandom, then /dev/urandom.
+        .files(sources(&expat, &["xcs.c", "xmlparse.c", "xmlrole.c", "xmltok.c", "random_getrandom.c", "random_dev_urandom.c"]))
         .include(root.join("expat"))
         .include(&expat)
         .define("HAVE_EXPAT_CONFIG_H", None)
