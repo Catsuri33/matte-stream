@@ -16,17 +16,20 @@ and on what Matte gives an app for games:
   decoded, by the box's hardware decoder (decision 0066);
 - **the TV's game mode** while you play, when the TV has one (decision 0068).
 
-![The start screen](docs/screenshots/start.png)
+| | |
+|---|---|
+| ![The PCs](docs/screenshots/pcs.png) | ![Pairing: the PIN to type on the PC](docs/screenshots/pin.png) |
+| ![A PC's games](docs/screenshots/games.png) | ![The start screen](docs/screenshots/start.png) |
 
-> **Status: early.** The app's skeleton, with the Moonlight protocol
-> library built in. See the roadmap below.
+> **Status: early.** It finds your PCs, pairs with them and lists their
+> games; playing them comes next. See the roadmap below.
 
 ## Roadmap
 
 1. ~~The app's skeleton: the start screen, CI, releases~~
 2. ~~moonlight-common-c, built into the app (`moonlight-sys`)~~
-3. PCs: found on the network or added by address, paired with a PIN, their
-   games listed
+3. ~~PCs: found on the network or added by address, paired with a PIN, their
+   games listed~~
 4. The screens: PCs, games, settings (resolution, frame rate, bit rate,
    codec)
 5. Playing: the picture, the sound, the controllers and their rumble, the
@@ -65,8 +68,9 @@ tools/qemu-check.py ../tvos ../tvos/output/qemu/images dist/oci /tmp/check
 ```
 
 `qemu-check.py` boots Matte headless, installs the app, opens it from
-Home, plugs a DualSense made through uhid and checks the app has it; its
-screenshots land in the last folder. To try it by hand, copy `dist/oci`
+Home, plugs a DualSense made through uhid and checks the app has it, then
+has it ask a made-up PC on the host from its sandbox; its screenshots land
+in the last folder. To try it by hand, copy `dist/oci`
 into the VM (a USB stick image, as Matte's `tools/qemu-apps.py` does) and
 run `matte-appctl install oci:<there>/matte-stream:0.1.0 --repo
 <there>/matte-repo.toml`.

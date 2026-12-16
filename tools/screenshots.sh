@@ -12,3 +12,6 @@ shot() {
     target/debug/matte-stream --headless --data "$data/$1" --script "$2 shot:$out/$1.png"
 }
 shot start ""
+shot pcs "ok text:192.168.1.20"
+shot pin "ok text:192.168.1.20 ok"
+shot games "ok text:192.168.1.20 ok pin down"
