@@ -970,13 +970,19 @@ impl Stream {
         });
     }
 
-    /// Script steps of its own: `pin` (typed on the PC), `text:<address>`
+    /// Script steps of its own: `pin` (typed on the PC), `pc-quit` (the
+    /// game quit on the PC, which ends the stream), `text:<address>`
     /// (typed on the system keyboard), `pad-added:<name>` (a controller,
     /// player 1, `_` for spaces), `pad:<button>` (pressed and let go on it:
     /// `south`, `east`, `back`, `up`, `down`, `left`, `right`, or `menu`,
     /// the in-game menu's four), `key:<code>` (a keyboard key pressed, or
     /// let go with `key:<code>:up`; evdev codes), `mouse:<dx>,<dy>[,<buttons>[,<wheel>]]`.
     fn script_step(&mut self, step: &str) -> bool {
+        // The PC ends the stream: the game quit there.
+        if step == "pc-quit" {
+            self.session_event(backend::SessionEvent::Ended(None));
+            return true;
+        }
         if step == "pin" {
             if let Some(start) = self.held.take() {
                 start(self);

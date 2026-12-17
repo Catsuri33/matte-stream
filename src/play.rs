@@ -144,7 +144,7 @@ impl Stream {
         );
     }
 
-    fn session_event(&mut self, e: SessionEvent) {
+    pub(crate) fn session_event(&mut self, e: SessionEvent) {
         match e {
             SessionEvent::Started => {
                 if let Screen::Playing { started, .. } = &mut self.screen {
@@ -160,6 +160,14 @@ impl Stream {
                 }
             }
             SessionEvent::Poor(poor) => self.stats.poor = poor,
+            // The PC ended it, as asked: the game quit there (its own Quit;
+            // Sunshine ends the stream when its application ends).
+            SessionEvent::Ended(None) => {
+                if let Screen::Playing { name, .. } = &self.screen {
+                    self.app.flash(format!("{name} quit on the PC"), Tone::Success);
+                }
+                self.end_game(false, None);
+            }
             SessionEvent::Ended(why) => self.end_game(false, why),
         }
     }

@@ -36,7 +36,8 @@ follow [Semantic Versioning](https://semver.org/).
   against a Sunshine on the same PC.
 - `tools/sunshine-steam.sh`: every Steam game installed on a Linux PC as a
   Sunshine application, with its cover, so Game Stream lists them; quitting
-  one from Game Stream closes it on the PC.
+  one from Game Stream closes it on the PC, and quitting it in the game
+  ends the stream (Game Stream goes back to the games).
 - The games: OK on the one the PC runs offers Resume or Quit the game; on
   another, quitting it then playing, in one step.
 - The looks of Matte's Jellyfin and Encore. The PCs are chosen as
