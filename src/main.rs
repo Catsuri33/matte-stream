@@ -17,9 +17,11 @@ mod system;
 mod backend;
 mod covers;
 mod demo;
+mod details;
 mod library;
 mod moonlight;
 mod nav;
+mod page;
 mod play;
 mod settings;
 mod sink;
@@ -136,15 +138,13 @@ enum Screen {
         host: String,
         games: Option<Games>,
     },
-    /// A game of the grid while one runs on the PC: resume it or quit it,
-    /// or quit the other one and play this. The grid, kept as it was, comes
-    /// back with Back.
+    /// A game's page (`page`): play it; or resume it or quit it, if the PC
+    /// runs it; or quit the other one the PC runs, and play it. The grid,
+    /// kept as it was, comes back with Back.
     GameMenu {
         host: String,
         games: Games,
         game: Game,
-        /// The other game the PC runs, if it isn't this one.
-        other: Option<String>,
     },
     Settings,
     /// One setting's options.
@@ -185,6 +185,13 @@ struct Stream {
     asked: Asked,
     /// The library left for the settings (its PC and games), to come back to.
     kept: Option<(String, Games)>,
+    /// Where games' details come from.
+    catalog: Arc<dyn details::Catalog>,
+    /// The page on screen.
+    page: page::Page,
+    /// The library's backdrops (by PC and game), and those asked.
+    backdrops: HashMap<(String, u32), Image>,
+    backdrop_asked: HashSet<(String, u32)>,
     controllers: Controllers,
     /// The controllers, as remotes outside a game.
     pads: nav::Pads,
@@ -222,6 +229,7 @@ fn with(f: impl FnOnce(&mut Stream)) {
         if let Some(s) = s.borrow_mut().as_mut() {
             f(s);
             s.follow_capture();
+            s.follow_backdrop();
             s.sync();
         }
     });
@@ -275,6 +283,7 @@ impl Stream {
             Screen::Choice(s) => s.choices(&self.config).len(),
             Screen::Hosts => self.cards(),
             Screen::Games { .. } => self.shown().len(),
+            Screen::GameMenu { .. } => self.page_count(),
             _ => self.rows().len(),
         }
     }
@@ -297,16 +306,8 @@ impl Stream {
                 rows
             }
             Screen::Settings => Setting::ALL.iter().map(|s| SettingRow { value: s.value(&self.config).into(), ..row(s.label(), "", 3) }).collect(),
-            Screen::GameMenu { other: None, .. } => vec![
-                row("Resume", "Back in the game, where you left it.", 2),
-                SettingRow { tone: 3, ..row("Quit the game", "It closes on the PC: what isn't saved is lost.", 2) },
-            ],
-            Screen::GameMenu { other: Some(other), game, .. } => vec![SettingRow {
-                tone: 3,
-                ..row(&format!("Quit {other}, then play"), &format!("{other} closes on the PC: what isn't saved is lost. Then {} starts.", game.name), 2)
-            }],
             Screen::Playing { overlay: true, .. } => play::overlay_rows(),
-            Screen::Hosts | Screen::Games { .. } | Screen::Pairing { .. } | Screen::Choice(_) | Screen::Playing { .. } => Vec::new(),
+            Screen::Hosts | Screen::Games { .. } | Screen::GameMenu { .. } | Screen::Pairing { .. } | Screen::Choice(_) | Screen::Playing { .. } => Vec::new(),
         }
     }
 
@@ -343,7 +344,8 @@ impl Stream {
             _ => -1,
         };
         match mode {
-            0 | 4 | 6 => {
+            6 => self.sync_page(&ui),
+            0 | 4 => {
                 let start = (self.focus + 1).saturating_sub(VISIBLE_ROWS);
                 let shown: Vec<SettingRow> = self.rows().into_iter().skip(start).take(VISIBLE_ROWS).collect();
                 ui.set_rows(ModelRc::new(VecModel::from(shown)));
@@ -395,7 +397,7 @@ impl Stream {
                 };
                 ui.set_busy(busy);
                 ui.set_empty(empty.into());
-                let backdrop = shown.get(self.focus).and_then(|g| self.covers.get(&g.id));
+                let backdrop = self.backdrop_key().and_then(|k| self.backdrops.get(&k));
                 ui.set_has_backdrop(backdrop.is_some());
                 ui.set_backdrop(backdrop.cloned().unwrap_or_default());
             }
@@ -448,14 +450,7 @@ impl Stream {
                 "Cancel",
             ),
             Screen::Games { host, .. } => (name(host), String::new(), "", "", ""),
-            Screen::GameMenu { host, game, other, .. } => {
-                let pc = name(host);
-                let subtitle = match other {
-                    None => format!("Running on {pc}."),
-                    Some(other) => format!("{other} is running on {pc}: it quits first."),
-                };
-                (game.name.clone(), subtitle, "", "Choose", "Games")
-            }
+            Screen::GameMenu { game, .. } => (game.name.clone(), String::new(), "", "", ""),
             Screen::Settings => (
                 "Settings".into(),
                 "How the PCs stream their games to this TV. The PC needs to handle what's chosen.".into(),
@@ -475,12 +470,6 @@ impl Stream {
             _ => String::new(),
         };
         ui.set_info(info.into());
-        let cover = match &self.screen {
-            Screen::GameMenu { game, .. } => self.covers.get(&game.id),
-            _ => None,
-        };
-        ui.set_has_cover(cover.is_some());
-        ui.set_cover(cover.cloned().unwrap_or_default());
         ui.set_heading(title.into());
         ui.set_subtitle(subtitle.into());
         ui.set_pin(pin.into());
@@ -553,6 +542,9 @@ impl Stream {
                 None if action == Action::Up => self.zone = Zone::Top(BAR_SEARCH),
                 None => {}
             },
+            // A page's buttons, side by side.
+            (Screen::GameMenu { .. }, _, Action::Left | Action::Up) => self.focus = self.focus.saturating_sub(1),
+            (Screen::GameMenu { .. }, _, Action::Right | Action::Down) => self.focus = (self.focus + 1).min(count.saturating_sub(1)),
             (_, _, Action::Up) => self.focus = self.focus.saturating_sub(1),
             (_, _, Action::Down) => self.focus = (self.focus + 1).min(count.saturating_sub(1)),
             _ => {}
@@ -756,29 +748,10 @@ impl Stream {
             }
             Screen::Games { host, games: Some(games) } => {
                 let Some(game) = self.shown().get(self.focus).cloned() else { return };
-                let running = self.playing();
-                if running == 0 {
-                    self.play(game);
-                    return;
-                }
-                let other = (running != game.id).then(|| {
-                    let named = games.as_ref().ok().and_then(|g| g.iter().find(|g| g.id == running));
-                    named.map_or_else(|| "The game it's running".to_string(), |g| g.name.clone())
-                });
                 let (host, games) = (host.clone(), games.clone());
-                self.show(Screen::GameMenu { host, games, game, other }, 0);
+                self.open_page(host, games, game);
             }
-            Screen::GameMenu { host, game, other, .. } => {
-                let (host, game) = (host.clone(), game.clone());
-                match (other.is_none(), self.focus) {
-                    (true, 0) => self.play(game),
-                    (true, _) => self.quit_then(host, game.id, None),
-                    (false, _) => {
-                        let id = game.id;
-                        self.quit_then(host, id, Some(game));
-                    }
-                }
-            }
+            Screen::GameMenu { .. } => self.page_choose(),
             Screen::Playing { .. } => self.overlay_choose(),
             Screen::Games { .. } => {}
             Screen::Settings => {
@@ -1134,6 +1107,10 @@ fn main() {
         query: String::new(),
         asked: Asked::Address,
         kept: None,
+        catalog: if system::headless() { Arc::new(demo::DemoCatalog) } else { Arc::new(details::Web) },
+        page: page::Page::default(),
+        backdrops: HashMap::new(),
+        backdrop_asked: HashSet::new(),
         controllers: Controllers::default(),
         pads: nav::Pads::default(),
         pad_timer: slint::Timer::default(),

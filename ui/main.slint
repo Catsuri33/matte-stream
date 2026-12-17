@@ -10,8 +10,9 @@ import { ChoiceScreen } from "@matte/choice.slint";
 import { GameTile } from "games.slint";
 import { PcCard, PcPicker } from "pick.slint";
 import { Library } from "library.slint";
+import { GamePage, PageButton, Fact } from "page.slint";
 
-export { GameTile, PcCard }
+export { GameTile, PcCard, PageButton, Fact }
 
 export component StreamWindow inherits Window {
     preferred-width: 1920px;
@@ -51,9 +52,22 @@ export component StreamWindow inherits Window {
     in property <string> empty;
     in property <bool> has-backdrop;
     in property <image> backdrop;
-    // A game's page: its cover. The settings: what's beside them.
+    // A game's page (see page.slint).
+    in property <image> hero;
+    in property <bool> has-hero;
     in property <bool> has-cover;
     in property <image> cover;
+    in property <string> page-info;
+    in property <[PageButton]> buttons;
+    in property <string> status;
+    in property <bool> page-busy;
+    in property <string> about;
+    in property <string> achievements;
+    in property <[image]> trophies;
+    in property <[Fact]> facts;
+    in property <[image]> shots;
+    in property <string> source;
+    // The settings: what's beside them.
     in property <string> info;
     in property <string> choice-parent;
     in property <string> choice-intro;
@@ -103,42 +117,23 @@ export component StreamWindow inherits Window {
         backdrop: root.backdrop;
     }
 
-    // A game's page: its cover, far bigger, behind; the cover on the left,
-    // what can be done with the game on the right.
-    if root.mode == 6 && root.has-cover: Image {
-        width: root.width;
-        height: root.height;
-        source: root.cover;
-        image-fit: ImageFit.cover;
-        opacity: 0.55;
-    }
-    if root.mode == 6: Rectangle {
-        background: @linear-gradient(90deg, #0E0D0CBF 0%, #0E0D0CF2 50%, Theme.ground 100%);
-    }
-    if root.mode == 6: Rectangle {
-        x: Theme.margin-x;
-        y: 160px;
-        width: 480px;
-        height: 640px;
-        border-radius: Theme.radius-tile;
-        clip: true;
-        background: Theme.surface-2;
-        drop-shadow-offset-y: 24px;
-        drop-shadow-blur: 48px;
-        drop-shadow-color: Theme.shadow-3;
-        if root.has-cover: Image {
-            width: parent.width;
-            height: parent.height;
-            source: root.cover;
-            image-fit: ImageFit.cover;
-        }
-        if !root.has-cover: Icon {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            data: Icons.gamepad;
-            size: 120px;
-            color: Theme.text-3;
-        }
+    if root.mode == 6: GamePage {
+        hero: root.hero;
+        has-hero: root.has-hero;
+        cover: root.cover;
+        has-cover: root.has-cover;
+        title: root.heading;
+        info: root.page-info;
+        buttons: root.buttons;
+        focused: root.focused-row;
+        status: root.status;
+        busy: root.page-busy;
+        about: root.about;
+        achievements: root.achievements;
+        trophies: root.trophies;
+        facts: root.facts;
+        shots: root.shots;
+        source: root.source;
     }
 
     // The settings: what the app is, beside them.
@@ -162,9 +157,9 @@ export component StreamWindow inherits Window {
         }
     }
 
-    if root.mode == 0 || root.mode == 1 || root.mode == 6: VerticalLayout {
-        x: root.mode == 6 ? Theme.margin-x + 480px + 80px : Theme.margin-x;
-        y: root.mode == 6 ? 160px : Theme.margin-y;
+    if root.mode == 0 || root.mode == 1: VerticalLayout {
+        x: Theme.margin-x;
+        y: Theme.margin-y;
         width: root.width - self.x - Theme.margin-x;
         height: root.height - 2 * Theme.margin-y - 36px - 24px;
         spacing: 8px;
@@ -177,7 +172,7 @@ export component StreamWindow inherits Window {
             overflow: elide;
         }
         Text {
-            width: root.mode == 6 ? parent.width : 1000px;
+            width: 1000px;
             text: root.subtitle;
             color: Theme.text-2;
             font-family: Theme.ui-font;
@@ -185,9 +180,9 @@ export component StreamWindow inherits Window {
             wrap: word-wrap;
         }
         Rectangle { height: 40px; }
-        if root.mode == 0 || root.mode == 6: VerticalLayout {
+        if root.mode == 0: VerticalLayout {
             vertical-stretch: 0;
-            width: root.mode == 6 ? parent.width : 1000px;
+            width: 1000px;
             spacing: 8px;
             for r[i] in root.rows: ListRow {
                 height: 88px;
@@ -325,9 +320,9 @@ export component StreamWindow inherits Window {
     }
 
     // A Choice screen has none, as in Matte's Settings: its options go down
-    // to the bottom. Nor do the PCs and the library, as Jellyfin's and
-    // Encore's. In a game, only over its menu, or while it starts.
-    if (root.mode == 0 || root.mode == 1 || root.mode == 6) || (root.mode == 4 && (root.overlay || !root.started)): HorizontalLayout {
+    // to the bottom. Nor do the PCs, the library and a game's page, as
+    // Jellyfin's and Encore's. In a game, only over its menu, or while it starts.
+    if (root.mode == 0 || root.mode == 1) || (root.mode == 4 && (root.overlay || !root.started)): HorizontalLayout {
         x: Theme.margin-x;
         y: root.height - Theme.margin-y - self.height;
         width: root.width - 2 * Theme.margin-x;

@@ -15,6 +15,10 @@ Modelled on `../matte-jellyfin`; read it before inventing a pattern.
   outside a game (with a held direction's repeat), moves in the grid.
 - `src/library.rs`: the library's search, sort and what was played, kept
   in `/data/library.json`.
+- `src/page.rs`: a game's page (its buttons, its pictures made the size
+  they're shown) and the library's backdrop; `src/details.rs`: the games'
+  details, from the Steam Store, GOG and Wikipedia (`Catalog`: the web,
+  or the demo's), kept in `/cache/details`.
 - `src/settings.rs`: how games are streamed (`StreamConfig`), its
   Settings rows and options; `src/covers.rs`: the games' covers, cached
   in `/cache` and fitted to a tile.
@@ -39,7 +43,7 @@ Modelled on `../matte-jellyfin`; read it before inventing a pattern.
 - `src/system/`: the app's handle on Matte (`App`, `Event`), and the
   headless `--script` mode (`script.rs`) the tests and screenshots use.
 - `ui/`: Slint files (`pick.slint`: the PCs; `library.slint`: the bar over
-  the games; `games.slint`: the grid); `@matte/*` imports are
+  the games; `games.slint`: the grid; `page.slint`: a game's page); `@matte/*` imports are
   Matte's design system (the settings' options are its `ChoiceScreen`).
 - `tests/render.rs`: headless renders, checked pixel by pixel and by what
   the app asked the system for (`request: {...}` log lines).

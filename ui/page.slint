@@ -1,0 +1,288 @@
+// A game's page, as in a game library: a wide picture across the top,
+// the cover, the name and what it is, Play (or Resume and Quit), then what
+// the game is about, its achievements, the facts and screenshots. Every
+// picture comes at the size it's shown (src/main.rs, PAGE_*).
+
+import { Theme, Icons } from "@matte/theme.slint";
+import { Icon, ActivityIndicator } from "@matte/components.slint";
+
+export struct PageButton {
+    label: string,
+    // Play or Resume: a play icon.
+    play: bool,
+    // Quitting: in red.
+    danger: bool,
+}
+
+export struct Fact {
+    label: string,
+    value: string,
+}
+
+component Button {
+    in property <PageButton> button;
+    in property <bool> focused;
+    height: 72px;
+    width: row.preferred-width;
+    property <length> grow: root.focused ? 4px : 0px;
+    Rectangle {
+        x: -root.grow;
+        y: -root.grow;
+        width: root.width + 2 * root.grow;
+        height: root.height + 2 * root.grow;
+        border-radius: self.height / 2;
+        background: root.focused ? Theme.focus : #FFFFFF26;
+        drop-shadow-offset-y: root.focused ? 12px : 0px;
+        drop-shadow-blur: root.focused ? 32px : 0px;
+        drop-shadow-color: root.focused ? #00000080 : transparent;
+        animate x, y, width, height { duration: Theme.focus-move; easing: Theme.ease; }
+    }
+    row := HorizontalLayout {
+        padding-left: root.button.play ? 32px : 36px;
+        padding-right: 40px;
+        spacing: 14px;
+        if root.button.play: Icon {
+            y: (parent.height - self.height) / 2;
+            data: Icons.play;
+            filled: true;
+            size: 28px;
+            color: root.focused ? Theme.ground : Theme.text;
+        }
+        Text {
+            text: root.button.label;
+            vertical-alignment: center;
+            color: root.focused ? Theme.ground : root.button.danger ? Theme.danger : Theme.text;
+            font-family: Theme.ui-font;
+            font-size: 28px;
+            font-weight: 600;
+        }
+    }
+}
+
+component Heading inherits Text {
+    color: Theme.text;
+    font-family: Theme.ui-font;
+    font-size: 30px;
+    font-weight: 600;
+}
+
+export component GamePage {
+    in property <image> hero;
+    in property <bool> has-hero;
+    in property <image> cover;
+    in property <bool> has-cover;
+    in property <string> title;
+    // Who made it, when, what kind.
+    in property <string> info;
+    in property <[PageButton]> buttons;
+    in property <int> focused;
+    // Running on the PC, last played...
+    in property <string> status;
+    // The details are asked; what it's about (or why there's nothing).
+    in property <bool> busy;
+    in property <string> about;
+    in property <string> achievements;
+    in property <[image]> trophies;
+    in property <[Fact]> facts;
+    in property <[image]> shots;
+    in property <string> source;
+    width: 1920px;
+    height: 1080px;
+
+    // The wide picture, fading into the page.
+    if root.has-hero: Image {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: 680px;
+        source: root.hero;
+    }
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: 680px;
+        background: @linear-gradient(180deg, #0E0D0C33 0%, #0E0D0C80 55%, Theme.ground 100%);
+    }
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 1300px;
+        height: 680px;
+        background: @linear-gradient(90deg, #0E0D0CB3 0%, #0E0D0C00 100%);
+    }
+
+    // The cover, the name, what it is, what can be done.
+    Rectangle {
+        x: Theme.margin-x;
+        y: 200px;
+        width: 240px;
+        height: 320px;
+        border-radius: Theme.radius-tile;
+        clip: true;
+        background: Theme.surface-2;
+        drop-shadow-offset-y: 20px;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: Theme.shadow-3;
+        if root.has-cover: Image {
+            source: root.cover;
+        }
+        if !root.has-cover: Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            data: Icons.gamepad;
+            size: 80px;
+            color: Theme.text-3;
+        }
+    }
+    Text {
+        x: Theme.margin-x + 240px + 48px;
+        y: 240px;
+        width: root.width - self.x - Theme.margin-x;
+        text: root.title;
+        overflow: elide;
+        color: Theme.text;
+        font-family: Theme.display-font;
+        font-size: 72px;
+        font-weight: 700;
+    }
+    Text {
+        x: Theme.margin-x + 240px + 48px;
+        y: 340px;
+        width: root.width - self.x - Theme.margin-x;
+        text: root.info;
+        overflow: elide;
+        color: Theme.text-2;
+        font-family: Theme.ui-font;
+        font-size: 26px;
+    }
+    HorizontalLayout {
+        x: Theme.margin-x + 240px + 48px;
+        y: 412px;
+        height: 72px;
+        spacing: 20px;
+        for b[i] in root.buttons: Button {
+            button: b;
+            focused: root.focused == i;
+        }
+        Text {
+            text: root.status;
+            vertical-alignment: center;
+            color: Theme.text-2;
+            font-family: Theme.ui-font;
+            font-size: 24px;
+        }
+    }
+
+    // About the game, its screenshots under.
+    Heading {
+        x: Theme.margin-x;
+        y: 612px;
+        text: "About";
+    }
+    if root.busy: HorizontalLayout {
+        x: Theme.margin-x;
+        y: 664px;
+        height: 36px;
+        spacing: 14px;
+        ActivityIndicator { y: (parent.height - self.height) / 2; size: 28px; }
+        Text {
+            text: "Looking for details…";
+            vertical-alignment: center;
+            color: Theme.text-2;
+            font-family: Theme.ui-font;
+            font-size: 24px;
+        }
+    }
+    Rectangle {
+        x: Theme.margin-x;
+        y: 664px;
+        width: 1040px;
+        height: min(about-text.preferred-height, 5 * 34px);
+        clip: true;
+        about-text := Text {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            vertical-alignment: top;
+            text: root.busy ? "" : root.about;
+            wrap: word-wrap;
+            color: Theme.text-2;
+            font-family: Theme.ui-font;
+            font-size: 24px;
+        }
+    }
+    for s[i] in root.shots: Rectangle {
+        x: Theme.margin-x + i * (320px + 40px);
+        y: 860px;
+        width: 320px;
+        height: 180px;
+        border-radius: Theme.radius-chip;
+        clip: true;
+        Image { source: s; }
+    }
+
+    // Achievements and the facts, on the right.
+    property <length> side: 1216px;
+    property <bool> has-trophies: root.achievements != "";
+    if root.has-trophies: HorizontalLayout {
+        x: root.side;
+        y: 612px;
+        width: root.width - root.side - Theme.margin-x;
+        height: 40px;
+        spacing: 14px;
+        Heading { horizontal-stretch: 0; text: "Achievements"; }
+        Text {
+            horizontal-stretch: 1;
+            text: root.achievements;
+            vertical-alignment: bottom;
+            color: Theme.text-3;
+            font-family: Theme.ui-font;
+            font-size: 24px;
+        }
+    }
+    for t[i] in root.trophies: Rectangle {
+        x: root.side + i * 77px;
+        y: 664px;
+        width: 64px;
+        height: 64px;
+        border-radius: 10px;
+        clip: true;
+        Image { source: t; }
+    }
+    property <length> facts-y: root.has-trophies ? 768px : 612px;
+    for f[i] in root.facts: Rectangle {
+        x: root.side + mod(i, 2) * 312px;
+        y: root.facts-y + floor(i / 2) * 76px;
+        width: 296px;
+        height: 64px;
+        Text {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            text: f.label;
+            color: Theme.text-3;
+            font-family: Theme.ui-font;
+            font-size: 20px;
+        }
+        Text {
+            x: 0;
+            y: 30px;
+            width: parent.width;
+            text: f.value;
+            overflow: elide;
+            color: Theme.text;
+            font-family: Theme.ui-font;
+            font-size: 22px;
+            font-weight: 500;
+        }
+    }
+    if root.source != "": Text {
+        x: root.side;
+        y: 1012px;
+        text: "Details from " + root.source;
+        color: Theme.text-3;
+        font-family: Theme.ui-font;
+        font-size: 20px;
+    }
+}

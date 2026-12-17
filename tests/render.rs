@@ -55,8 +55,8 @@ const SECOND_OF_TWO: (u32, u32) = (983, 530);
 /// The library's first game's ring, and the gear's fill.
 const FIRST_GAME: (u32, u32) = (82, 350);
 const GEAR: (u32, u32) = (1765, 80);
-/// A game's page: its first row.
-const PAGE_ROW: (u32, u32) = (1200, 340);
+/// A game's page: its first button (Play, Resume...).
+const PAGE_ROW: (u32, u32) = (500, 420);
 
 fn at(p: &Path, (x, y): (u32, u32)) -> [u8; 3] {
     pixel(p, x, y)
@@ -203,8 +203,8 @@ fn paired(name: &str) -> PathBuf {
 
 #[test]
 fn a_game_plays_in_a_realtime_stream_with_the_controllers() {
-    // Paired just now, the PC runs nothing: the third game starts.
-    let (p, log) = render("play", "pad-added:Xbox_Wireless_Controller ok text:192.168.1.20 ok pin right right ok pad:south");
+    // Paired just now, the PC runs nothing: the third game's page, Play.
+    let (p, log) = render("play", "pad-added:Xbox_Wireless_Controller ok text:192.168.1.20 ok pin right right ok ok pad:south");
     assert!(log.contains(r#"{"audio":"wav","realtime":true,"type":"stream","video":"ivf"}"#), "{log}");
     assert!(log.contains("demo: start 3 at 1080p · 60 fps, 20000 kb/s"), "{log}");
     assert!(log.contains("demo: pad 0 arrived (Xbox Wireless Controller, rumble true), pads 0b1"), "{log}");
@@ -371,4 +371,22 @@ fn managing_the_pcs_ends_with_back() {
     assert_eq!(log.matches(r#""type":"close""#).count(), 1, "{log}");
     let (_, log) = run("manage-once", &data, "down ok back");
     assert!(!log.contains(r#""type":"close""#), "{log}");
+}
+
+#[test]
+fn a_games_page_has_its_details() {
+    let data = paired("page");
+    // Hades II: the demo's details, as the Steam Store's.
+    let (p, _) = run("page", &data, "ok right right ok");
+    // The button: Quit the other game, then play; the first achievement's
+    // icon (gold); kept for next time.
+    assert_eq!(at(&p, PAGE_ROW), FOCUS);
+    let [r, g, b] = pixel(&p, 1230, 680);
+    assert!(r > 150 && g > 100 && b < 80, "{:?}", [r, g, b]);
+    let cache = PathBuf::from(format!("{}-cache", data.display()));
+    let kept = std::fs::read_to_string(cache.join("details/hades-ii.json")).expect("kept");
+    assert!(kept.contains("Supergiant Games"), "{kept}");
+    // Back: the library, on Hades II.
+    let (p, _) = run("page-back", &data, "ok right right ok back");
+    assert_eq!(pixel(&p, 588, 350), FOCUS);
 }
