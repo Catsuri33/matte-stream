@@ -78,6 +78,13 @@ pub enum Event {
     /// A controller's buttons (bits of `matte_sdk::buttons`) and axes
     /// (indexed by `matte_sdk::axes`).
     Pad { pad: u64, buttons: u32, axes: [i16; 6] },
+    /// A key of a captured keyboard, as its evdev code (a position on a US
+    /// keyboard), down or up (Matte decision 0069).
+    Key { code: u16, pressed: bool },
+    /// What the captured mice and touchpads did: motion in mouse counts,
+    /// the buttons held (`matte_sdk::pointer`), the wheels in 120ths of a
+    /// notch.
+    Pointer { dx: i32, dy: i32, buttons: u32, wheel: i32, hwheel: i32 },
     /// Save now: the event loop ends right after.
     Stop,
 }
@@ -173,6 +180,8 @@ fn from_system(e: matte_sdk::Event) {
         E::PadAdded { pad, name, player, rumble } => deliver(Event::PadAdded { pad, name, player, rumble }),
         E::PadRemoved(pad) => deliver(Event::PadRemoved(pad)),
         E::Pad { pad, buttons, axes } => deliver(Event::Pad { pad, buttons, axes }),
+        E::Key { code, pressed } => deliver(Event::Key { code, pressed }),
+        E::Pointer { dx, dy, buttons, wheel, hwheel } => deliver(Event::Pointer { dx, dy, buttons, wheel, hwheel }),
         E::Stop => deliver(Event::Stop),
         _ => {}
     }
@@ -305,6 +314,15 @@ impl App {
         match self.inner.sdk {
             Some(s) => logged("rumble", s.rumble(pad, strong, weak, duration_ms)),
             None => log_request("rumble", serde_json::json!({ "pad": pad, "strong": strong, "weak": weak, "duration_ms": duration_ms })),
+        }
+    }
+
+    /// Have the keyboards (and the mice and touchpads) as they are while on
+    /// screen, or give them back (Matte decision 0069).
+    pub fn capture_input(&self, keyboard: bool, mouse: bool) {
+        match self.inner.sdk {
+            Some(s) => logged("capture input", s.capture_input(keyboard, mouse)),
+            None => log_request("capture_input", serde_json::json!({ "keyboard": keyboard, "mouse": mouse })),
         }
     }
 

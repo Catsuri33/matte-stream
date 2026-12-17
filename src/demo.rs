@@ -113,6 +113,18 @@ impl Session for DemoSession {
         log::info!("demo: pad {n} buttons {buttons:#x} axes {axes:?}, pads {pads:#b}");
     }
 
+    fn send_key(&self, code: u16, pressed: bool) {
+        log::info!("demo: key {code} {}", if pressed { "down" } else { "up" });
+    }
+
+    fn send_pointer(&self, dx: i32, dy: i32, buttons: u32, wheel: i32, hwheel: i32) {
+        log::info!("demo: mouse {dx} {dy} buttons {buttons:#x} wheel {wheel} {hwheel}");
+    }
+
+    fn release_all(&self) {
+        log::info!("demo: released the keyboard and mouse");
+    }
+
     fn stop(self: Box<Self>) {
         log::info!("demo: stopped");
     }

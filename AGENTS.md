@@ -51,10 +51,11 @@ Read these in `../tvos` rather than guessing:
 - `docs/apps/game-streaming.md`: the realtime stream (IVF video, WAV
   sound with 64 KiB of silence first, write each frame at once).
 - `docs/apps/ui-and-input.md`: controllers (`input.gamepad`, decision
-  0065), the system keyboard.
+  0065), keyboards and mice (`input.keyboard`, `input.mouse`, decision
+  0069), the system keyboard.
 - `docs/apps/oci-publishing.md`: the artifact, signing.
 - Decisions 0035 to 0040 (sandbox: `/data`, `/cache`, network), 0064 to
-  0066 and 0068.
+  0066, 0068 and 0069.
 
 The Matte crates come from the `integration/game-streaming` branch of
 `Catsuri33/tvos` until that work is on Matte's main.

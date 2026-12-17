@@ -214,6 +214,34 @@ fn the_menu_over_the_game() {
 }
 
 #[test]
+fn a_keyboard_and_a_mouse_play_the_game() {
+    let data = paired("keyboard");
+    // A key before the game: the app's, as an action (not captured yet).
+    let (_, log) = run("keyboard", &data, "key:30 key:30:up ok right ok key:17 key:17:up mouse:5,-3 mouse:0,0,1 mouse:0,0,0,120");
+    assert!(log.contains(r#"{"keyboard":true,"mouse":true,"type":"capture_input"}"#), "{log}");
+    assert!(!log.contains("demo: key 30"), "a key outside the game stays with the app: {log}");
+    assert!(log.contains("demo: key 17 down") && log.contains("demo: key 17 up"), "{log}");
+    assert!(log.contains("demo: mouse 5 -3 buttons 0x0 wheel 0 0"), "{log}");
+    assert!(log.contains("demo: mouse 0 0 buttons 0x1 wheel 0 0"), "{log}");
+    assert!(log.contains("demo: mouse 0 0 buttons 0x0 wheel 120 0"), "{log}");
+}
+
+#[test]
+fn ctrl_alt_shift_q_opens_the_menu() {
+    let data = paired("keyboard-menu");
+    let (p, log) = run("keyboard-menu", &data, "ok right ok key:29 key:56 key:42 key:16");
+    assert!(!log.contains("demo: key 16"), "Q isn't sent: {log}");
+    // The menu takes the keyboard back, and the PC lets go of what was held.
+    let given = log.find(r#"{"keyboard":false,"mouse":false,"type":"capture_input"}"#).expect("given back");
+    assert!(log.find(r#"{"keyboard":true,"mouse":true,"type":"capture_input"}"#).is_some_and(|t| t < given), "{log}");
+    assert!(log.contains("demo: released the keyboard and mouse"), "{log}");
+    assert_eq!(pixel(&p, 900, 270), FOCUS);
+    // Closed with Back, the game has them again.
+    let (_, log) = run("keyboard-menu-closed", &data, "ok right ok key:29 key:56 key:42 key:16 back key:57");
+    assert!(log.contains("demo: key 57 down"), "{log}");
+}
+
+#[test]
 fn disconnecting_keeps_the_game_on_the_pc() {
     let data = paired("disconnect");
     let (p, log) = run("disconnect", &data, "ok right ok back down ok");

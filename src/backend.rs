@@ -203,6 +203,17 @@ pub trait Session: Send {
     /// A controller's state, Matte's way (`matte_sdk::buttons`, `axes`).
     fn send_pad(&self, n: u8, pads: u16, buttons: u32, axes: &[i16; 6]);
 
+    /// A key of the keyboard, as Matte gives it (its evdev code), down or
+    /// up. Modifiers are followed by the session.
+    fn send_key(&self, code: u16, pressed: bool);
+
+    /// The mouse moved by `dx`, `dy` with `buttons` held (`matte_sdk::pointer`)
+    /// and its wheels turned by `wheel`, `hwheel` (120ths of a notch).
+    fn send_pointer(&self, dx: i32, dy: i32, buttons: u32, wheel: i32, hwheel: i32);
+
+    /// Let go of every key and button held: the keyboard and mouse left.
+    fn release_all(&self);
+
     /// End the stream; the game goes on on the PC. Blocks a moment.
     fn stop(self: Box<Self>);
 }
