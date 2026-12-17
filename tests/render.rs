@@ -203,13 +203,13 @@ fn the_menu_over_the_game() {
     let data = paired("menu-play");
     // The game running on the PC: resumed. The four buttons open the menu,
     // Resume first; the game hears nothing held meanwhile.
-    let (p, log) = run("menu-play", &data, "pad-added:DualSense ok right ok pad:menu");
+    let (p, log) = run("menu-play", &data, "pad-added:DualSense ok right ok ok pad:menu");
     assert!(log.contains("demo: start 2 at"), "{log}");
     assert!(!log.contains("demo: pad 0 buttons 0x3"), "the combo isn't sent: {log}");
     // Right of its label.
     assert_eq!(pixel(&p, 900, 270), FOCUS);
     // Back on the remote closes it.
-    let (p, _) = run("menu-closed", &data, "pad-added:DualSense ok right ok back back");
+    let (p, _) = run("menu-closed", &data, "pad-added:DualSense ok right ok ok back back");
     assert_eq!(pixel(&p, 900, 270), [0, 0, 0]);
 }
 
@@ -217,7 +217,7 @@ fn the_menu_over_the_game() {
 fn a_keyboard_and_a_mouse_play_the_game() {
     let data = paired("keyboard");
     // A key before the game: the app's, as an action (not captured yet).
-    let (_, log) = run("keyboard", &data, "key:30 key:30:up ok right ok key:17 key:17:up mouse:5,-3 mouse:0,0,1 mouse:0,0,0,120");
+    let (_, log) = run("keyboard", &data, "key:30 key:30:up ok right ok ok key:17 key:17:up mouse:5,-3 mouse:0,0,1 mouse:0,0,0,120");
     assert!(log.contains(r#"{"keyboard":true,"mouse":true,"type":"capture_input"}"#), "{log}");
     assert!(!log.contains("demo: key 30"), "a key outside the game stays with the app: {log}");
     assert!(log.contains("demo: key 17 down") && log.contains("demo: key 17 up"), "{log}");
@@ -229,7 +229,7 @@ fn a_keyboard_and_a_mouse_play_the_game() {
 #[test]
 fn ctrl_alt_shift_q_opens_the_menu() {
     let data = paired("keyboard-menu");
-    let (p, log) = run("keyboard-menu", &data, "ok right ok key:29 key:56 key:42 key:16");
+    let (p, log) = run("keyboard-menu", &data, "ok right ok ok key:29 key:56 key:42 key:16");
     assert!(!log.contains("demo: key 16"), "Q isn't sent: {log}");
     // The menu takes the keyboard back, and the PC lets go of what was held.
     let given = log.find(r#"{"keyboard":false,"mouse":false,"type":"capture_input"}"#).expect("given back");
@@ -237,14 +237,14 @@ fn ctrl_alt_shift_q_opens_the_menu() {
     assert!(log.contains("demo: released the keyboard and mouse"), "{log}");
     assert_eq!(pixel(&p, 900, 270), FOCUS);
     // Closed with Back, the game has them again.
-    let (_, log) = run("keyboard-menu-closed", &data, "ok right ok key:29 key:56 key:42 key:16 back key:57");
+    let (_, log) = run("keyboard-menu-closed", &data, "ok right ok ok key:29 key:56 key:42 key:16 back key:57");
     assert!(log.contains("demo: key 57 down"), "{log}");
 }
 
 #[test]
 fn disconnecting_keeps_the_game_on_the_pc() {
     let data = paired("disconnect");
-    let (p, log) = run("disconnect", &data, "ok right ok back down ok");
+    let (p, log) = run("disconnect", &data, "ok right ok ok back down ok");
     assert!(log.contains(r#""type":"close_stream""#) && log.contains("demo: stopped"), "{log}");
     assert!(!log.contains("demo: quit"), "{log}");
     // Back on the games, on the one played (the second).
@@ -254,16 +254,36 @@ fn disconnecting_keeps_the_game_on_the_pc() {
 #[test]
 fn quitting_from_the_menu_quits_the_game() {
     let data = paired("quit");
-    let (_, log) = run("quit", &data, "ok right ok back down down ok");
+    let (_, log) = run("quit", &data, "ok right ok ok back down down ok");
     assert!(log.contains("demo: stopped") && log.contains("demo: quit the game on GAMING-PC"), "{log}");
 }
 
 #[test]
-fn another_game_running_is_said() {
-    let data = paired("other");
-    let (_, log) = run("other", &data, "ok right right ok");
-    assert!(log.contains("Another game is running on GAMING-PC"), "{log}");
+fn the_running_game_resumes_or_quits_from_the_games() {
+    let data = paired("game-menu");
+    // OK on the game the PC runs (the second): Resume first.
+    let (p, log) = run("game-menu", &data, "ok right ok");
+    assert!(!log.contains(r#""type":"stream""#), "nothing starts yet: {log}");
+    assert_eq!(pixel(&p, 900, 270), FOCUS);
+    // Back: the games as they were, on that game; OK, OK resumes it.
+    let (_, log) = run("game-menu-back", &data, "ok right ok back ok ok");
+    assert!(log.contains("demo: start 2 at"), "{log}");
+    // Quit the game: it quits on the PC, and the games come back.
+    let (_, log) = run("game-menu-quit", &data, "ok right ok down ok");
+    assert!(log.contains("demo: quit the game on GAMING-PC"), "{log}");
+    assert!(log.contains(r#""text":"The game on GAMING-PC quit""#), "{log}");
     assert!(!log.contains(r#""type":"stream""#), "{log}");
+}
+
+#[test]
+fn another_game_quits_the_running_one_first() {
+    let data = paired("other");
+    // The third game while the second runs: one row, quit it then play.
+    let (_, log) = run("other", &data, "ok right right ok");
+    assert!(!log.contains("demo: quit"), "not before it's chosen: {log}");
+    let (_, log) = run("other-play", &data, "ok right right ok ok");
+    let quit = log.find("demo: quit the game on GAMING-PC").expect("quit");
+    assert!(log.find("demo: start 3 at").is_some_and(|start| start > quit), "{log}");
 }
 
 #[test]

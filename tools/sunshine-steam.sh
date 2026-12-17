@@ -7,8 +7,9 @@
 #   --dry-run  print the apps.json it would write; change nothing
 #
 # Each game starts with `setsid steam steam://rungameid/<id>` (detached:
-# Steam runs it). Its cover is Steam's portrait cover (library_600x900.jpg or
-# library_capsule.jpg), converted to PNG
+# Steam runs it); quitting it from Game Stream terminates it (`undo`:
+# pkill of Steam's launch of that game). Its cover is Steam's portrait
+# cover (library_600x900.jpg or library_capsule.jpg), converted to PNG
 # (Sunshine takes only PNG) into ~/.config/sunshine/covers/. The games of an
 # earlier run are replaced; other applications (Desktop, ...) are kept, and
 # apps.json is backed up first. Run it again when the library changes.
@@ -59,8 +60,13 @@ for f in "$steam"/steamapps/appmanifest_*.acf; do
         image=$covers/$id.png
         [ -n "$dry" ] || { mkdir -p "$covers"; magick "$cover" "$image"; }
     fi
+    # Quitting it (Game Stream's Quit) runs `undo`: Steam starts each game
+    # under `reaper SteamLaunch AppId=<id> -- ...`, and that process
+    # terminated, the game goes with it. Detached, Sunshine can't stop it
+    # itself. Disconnecting doesn't run it: the game goes on.
     jq -n --arg id "$id" --arg name "$name" --arg image "$image" \
-        '{name: $name, detached: ["setsid steam steam://rungameid/\($id)"]}
+        '{name: $name, detached: ["setsid steam steam://rungameid/\($id)"],
+          "prep-cmd": [{do: "", undo: "pkill -TERM -f \"SteamLaunch AppId=\($id) --\""}]}
          + (if $image == "" then {} else {"image-path": $image} end)' >> "$games"
 done
 

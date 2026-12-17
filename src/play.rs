@@ -74,8 +74,7 @@ impl Stream {
 
     /// Start `game` on the PC on screen, or go back to it.
     pub(crate) fn play(&mut self, game: Game) {
-        let Screen::Games { host, .. } = &self.screen else { return };
-        let Some(host) = self.host(host).cloned() else { return };
+        let Some(host) = self.host_of_screen() else { return };
         let running = match host.status {
             Status::Online { current_game, .. } => current_game,
             _ => 0,
@@ -344,6 +343,37 @@ impl Stream {
         );
         let id = self.host_of_screen().map(|h| h.id).unwrap_or_default();
         self.show_hosts(&id);
+    }
+
+    /// Quit the game PC `host` runs (`running`), from its games; then play
+    /// `next`, or show the games again, without it running. Left meanwhile:
+    /// the PC is only asked again.
+    pub(crate) fn quit_then(&mut self, host: String, running: u32, next: Option<Game>) {
+        let Some(h) = self.host(&host).cloned() else { return };
+        let (backend, epoch, name) = (self.backend.clone(), self.epoch, h.name.clone());
+        work(
+            move || backend.quit(&h).map(|_| h.address.clone()),
+            move |s, r| match r {
+                Ok(address) => {
+                    // What the PC runs, as it will say when asked again.
+                    if let Some(Status::Online { current_game, .. }) = s.hosts.iter_mut().find(|x| x.id == host).map(|x| &mut x.status) {
+                        *current_game = 0;
+                    }
+                    if s.epoch != epoch {
+                        s.probe(address, false);
+                        return;
+                    }
+                    match next {
+                        Some(game) => s.play(game),
+                        None => {
+                            s.app.flash(format!("The game on {name} quit"), Tone::Success);
+                            s.open_games_at(host, Some(running));
+                        }
+                    }
+                }
+                Err(e) => s.app.notify(format!("Game Stream: the game on {name} didn't quit: {e}."), Tone::Warning),
+            },
+        );
     }
 
     /// The playing screen's own properties.

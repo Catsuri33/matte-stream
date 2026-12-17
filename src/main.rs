@@ -110,6 +110,16 @@ enum Screen {
         host: String,
         games: Option<Games>,
     },
+    /// A game of the grid while one runs on the PC: resume it or quit it,
+    /// or quit the other one and play this. The grid, kept as it was, comes
+    /// back with Back.
+    GameMenu {
+        host: String,
+        games: Games,
+        game: Game,
+        /// The other game the PC runs, if it isn't this one.
+        other: Option<String>,
+    },
     Settings,
     /// One setting's options.
     Choice(Setting),
@@ -250,6 +260,14 @@ impl Stream {
                 rows
             }
             Screen::Settings => Setting::ALL.iter().map(|s| SettingRow { value: s.value(&self.config).into(), ..row(s.label(), "", 3) }).collect(),
+            Screen::GameMenu { other: None, .. } => vec![
+                row("Resume", "Back in the game, where you left it.", 2),
+                SettingRow { tone: 3, ..row("Quit the game", "It closes on the PC: what isn't saved is lost.", 2) },
+            ],
+            Screen::GameMenu { other: Some(other), game, .. } => vec![SettingRow {
+                tone: 3,
+                ..row(&format!("Quit {other}, then play"), &format!("{other} closes on the PC: what isn't saved is lost. Then {} starts.", game.name), 2)
+            }],
             Screen::Playing { overlay: true, .. } => play::overlay_rows(),
             Screen::Pairing { .. } | Screen::Choice(_) | Screen::Playing { .. } => Vec::new(),
             Screen::Games { games, .. } => {
@@ -353,6 +371,14 @@ impl Stream {
                     None => "",
                 };
                 (name(host), "Choose a game.".into(), "", ok, "PCs")
+            }
+            Screen::GameMenu { host, game, other, .. } => {
+                let pc = name(host);
+                let subtitle = match other {
+                    None => format!("Running on {pc}."),
+                    Some(other) => format!("{other} is running on {pc}: it quits first."),
+                };
+                (game.name.clone(), subtitle, "", "Choose", "Games")
             }
             Screen::Settings => {
                 ("Streaming settings".into(), "How the PCs stream their games to this TV. The PC needs to handle what's chosen.".into(), "", "Change", "PCs")
@@ -586,10 +612,29 @@ impl Stream {
                 }
             }
             Screen::Pairing { .. } => {}
-            Screen::Games { .. } if self.grid().is_some() => {
-                let game = self.grid().and_then(|g| g.get(self.focus)).cloned();
-                if let Some(game) = game {
+            Screen::Games { host, games: Some(games) } if self.grid().is_some() => {
+                let Some(game) = self.grid().and_then(|g| g.get(self.focus)).cloned() else { return };
+                let running = self.playing();
+                if running == 0 {
                     self.play(game);
+                    return;
+                }
+                let other = (running != game.id).then(|| {
+                    let named = games.as_ref().ok().and_then(|g| g.iter().find(|g| g.id == running));
+                    named.map_or_else(|| "The game it's running".to_string(), |g| g.name.clone())
+                });
+                let (host, games) = (host.clone(), games.clone());
+                self.show(Screen::GameMenu { host, games, game, other }, 0);
+            }
+            Screen::GameMenu { host, game, other, .. } => {
+                let (host, game) = (host.clone(), game.clone());
+                match (other.is_none(), self.focus) {
+                    (true, 0) => self.play(game),
+                    (true, _) => self.quit_then(host, game.id, None),
+                    (false, _) => {
+                        let id = game.id;
+                        self.quit_then(host, id, Some(game));
+                    }
                 }
             }
             Screen::Playing { .. } => self.overlay_choose(),
@@ -634,6 +679,11 @@ impl Stream {
             Screen::HostMenu { host } | Screen::Games { host, .. } => {
                 let host = host.clone();
                 self.show_hosts(&host);
+            }
+            Screen::GameMenu { host, games, game, .. } => {
+                let at = games.as_ref().ok().and_then(|g| g.iter().position(|x| x.id == game.id)).unwrap_or(0);
+                let screen = Screen::Games { host: host.clone(), games: Some(games.clone()) };
+                self.show(screen, at);
             }
             Screen::Settings => self.show(Screen::Hosts, self.hosts.len() + 1),
             Screen::Choice(s) => {
@@ -734,7 +784,7 @@ impl Stream {
 
     fn host_of_screen(&self) -> Option<Host> {
         match &self.screen {
-            Screen::Games { host, .. } | Screen::HostMenu { host } | Screen::Pairing { host, .. } => self.host(host).cloned(),
+            Screen::Games { host, .. } | Screen::GameMenu { host, .. } | Screen::HostMenu { host } | Screen::Pairing { host, .. } => self.host(host).cloned(),
             _ => None,
         }
     }

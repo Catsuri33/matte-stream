@@ -21,4 +21,4 @@ shot games "ok right right"
 shot settings "down ok down"
 # The same PC: its running game resumed, then the menu over it (the
 # player's picture is black here).
-shot menu "ok right ok back" games
+shot menu "ok right ok ok back" games
