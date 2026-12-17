@@ -34,6 +34,8 @@ follow [Semantic Versioning](https://semver.org/).
   clicks and scrolls. Ctrl+Alt+Shift+Q opens the menu over the game.
   `tools/qemu-check.py --gui` installs the app in a QEMU window, to play
   against a Sunshine on the same PC.
+- `tools/sunshine-steam.sh`: every Steam game installed on a Linux PC as a
+  Sunshine application, with its cover, so Game Stream lists them.
 - `matte-repo.toml`: this repository as a Matte app repository (App Store
   > Repositories > Add, `Catsuri33/matte-stream`), with the key releases
   are signed with.
