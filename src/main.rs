@@ -309,7 +309,6 @@ impl Stream {
                             has_cover: cover.is_some(),
                             cover: cover.cloned().unwrap_or_default(),
                             playing: g.id == playing,
-                            hdr: g.hdr,
                         }
                     })
                     .collect();

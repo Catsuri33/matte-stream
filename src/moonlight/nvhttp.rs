@@ -79,9 +79,7 @@ pub fn parse_applist(xml: &[u8]) -> Result<Vec<Game>, Error> {
         .root_element()
         .children()
         .filter(|n| n.has_tag_name("App"))
-        .filter_map(|app| {
-            Some(Game { id: child(app, "ID")?.parse().ok()?, name: child(app, "AppTitle")?.to_string(), hdr: child(app, "IsHdrSupported") == Some("1") })
-        })
+        .filter_map(|app| Some(Game { id: child(app, "ID")?.parse().ok()?, name: child(app, "AppTitle")?.to_string() }))
         .collect();
     Ok(games)
 }
@@ -192,10 +190,7 @@ mod tests {
         let xml = r#"<?xml version="1.0" encoding="utf-8"?>
 <root status_code="200"><App><IsHdrSupported>0</IsHdrSupported><AppTitle>Desktop</AppTitle><ID>881448767</ID></App><App><IsHdrSupported>1</IsHdrSupported><AppTitle>Steam Big Picture</AppTitle><ID>1093255277</ID></App><App><AppTitle>No id</AppTitle></App></root>"#;
         let games = parse_applist(xml.as_bytes()).unwrap();
-        assert_eq!(
-            games,
-            vec![Game { id: 881448767, name: "Desktop".into(), hdr: false }, Game { id: 1093255277, name: "Steam Big Picture".into(), hdr: true },]
-        );
+        assert_eq!(games, vec![Game { id: 881448767, name: "Desktop".into() }, Game { id: 1093255277, name: "Steam Big Picture".into() },]);
     }
 
     #[test]
