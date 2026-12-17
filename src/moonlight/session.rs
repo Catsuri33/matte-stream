@@ -8,6 +8,7 @@
 //! session at a time, which is all a TV plays.
 
 use super::input;
+use super::keyboard::{self, Modifiers};
 use crate::backend::{Error, Session, SessionEvent, Sinks};
 use crate::sink::{Codec, Ivf, Wav};
 use moonlight_sys::ffi;
@@ -233,6 +234,16 @@ fn termination(error: c_int) -> Option<String> {
 pub struct MoonlightSession {
     // The library is given pointers into these.
     _strings: Vec<CString>,
+    /// The keyboard and mouse as the PC has them.
+    held: Mutex<Held>,
+}
+
+/// What the PC was told is held.
+#[derive(Debug, Default)]
+struct Held {
+    modifiers: Modifiers,
+    keys: Vec<u16>,
+    buttons: u32,
 }
 
 /// Connect, and stream into `sinks` until stopped. Blocks through the
@@ -317,7 +328,19 @@ pub fn start(server: Server, stream: Stream, sinks: Sinks, events: Sender<Sessio
     }
     let mut strings = vec![address, app_version, gfe_version];
     strings.extend(rtsp);
-    Ok(MoonlightSession { _strings: strings })
+    Ok(MoonlightSession { _strings: strings, held: Mutex::default() })
+}
+
+/// A key to the PC, if Moonlight has it.
+fn send_key(code: u16, pressed: bool, modifiers: u8) {
+    let Some((vk, extended)) = keyboard::vk(code) else { return };
+    let action = if pressed { ffi::KEY_ACTION_DOWN } else { ffi::KEY_ACTION_UP };
+    let flags = if extended { ffi::MODIFIER_EXTENDED as u8 } else { 0 };
+    // The high byte 0x80, as Moonlight's own clients send it (GFE wants
+    // it, Sunshine reads the low byte).
+    let key = (0x8000 | vk) as i16;
+    // SAFETY: plain values; the library checks the connection.
+    unsafe { ffi::LiSendKeyboardEvent(key, action as c_char, (modifiers | flags) as c_char) };
 }
 
 impl Session for MoonlightSession {
@@ -336,6 +359,48 @@ impl Session for MoonlightSession {
         unsafe {
             ffi::LiSendMultiControllerEvent(n, pads, m.buttons as c_int, m.left_trigger, m.right_trigger, m.left.0, m.left.1, m.right.0, m.right.1);
         }
+    }
+
+    fn send_key(&self, code: u16, pressed: bool) {
+        let mut held = lock(&self.held);
+        held.keys.retain(|&k| k != code);
+        if pressed {
+            held.keys.push(code);
+        }
+        let modifiers = held.modifiers.key(code, pressed);
+        send_key(code, pressed, modifiers);
+    }
+
+    fn send_pointer(&self, dx: i32, dy: i32, buttons: u32, wheel: i32, hwheel: i32) {
+        let mut held = lock(&self.held);
+        // SAFETY (all four): plain values; the library checks the connection.
+        for (x, y) in keyboard::pieces(dx, dy) {
+            unsafe { ffi::LiSendMouseMoveEvent(x, y) };
+        }
+        for (button, down) in keyboard::button_changes(held.buttons, buttons) {
+            let action = if down { ffi::BUTTON_ACTION_PRESS } else { ffi::BUTTON_ACTION_RELEASE };
+            unsafe { ffi::LiSendMouseButtonEvent(action as c_char, button) };
+        }
+        held.buttons = buttons;
+        if wheel != 0 {
+            unsafe { ffi::LiSendHighResScrollEvent(wheel.clamp(i16::MIN.into(), i16::MAX.into()) as i16) };
+        }
+        if hwheel != 0 {
+            unsafe { ffi::LiSendHighResHScrollEvent(hwheel.clamp(i16::MIN.into(), i16::MAX.into()) as i16) };
+        }
+    }
+
+    fn release_all(&self) {
+        let mut held = lock(&self.held);
+        for code in std::mem::take(&mut held.keys).into_iter().rev() {
+            let modifiers = held.modifiers.key(code, false);
+            send_key(code, false, modifiers);
+        }
+        for (button, _) in keyboard::button_changes(held.buttons, 0) {
+            // SAFETY: plain values; the library checks the connection.
+            unsafe { ffi::LiSendMouseButtonEvent(ffi::BUTTON_ACTION_RELEASE as c_char, button) };
+        }
+        held.buttons = 0;
     }
 
     fn stop(self: Box<Self>) {

@@ -15,6 +15,12 @@ use std::os::fd::{AsFd, OwnedFd};
 
 /// The buttons that open the menu, held together.
 const MENU_COMBO: u32 = b::START | b::BACK | b::LEFT_SHOULDER | b::RIGHT_SHOULDER;
+/// Ctrl+Alt+Shift+Q on a keyboard opens the menu, as in Moonlight's own
+/// clients: Q's position (evdev KEY_Q), whatever the layout.
+const MENU_KEY: u16 = 16;
+const CTRL: [u16; 2] = [29, 97];
+const ALT: [u16; 2] = [56, 100];
+const SHIFT: [u16; 2] = [42, 54];
 
 /// The menu's rows, in order.
 const RESUME: usize = 0;
@@ -198,6 +204,40 @@ impl Stream {
         }
         if let Some(session) = &self.session {
             session.send_pad(n, self.controllers.mask(), buttons, axes);
+        }
+    }
+
+    /// A key in the game: to the PC, unless it asks for the menu.
+    pub(crate) fn game_key(&mut self, code: u16, pressed: bool) {
+        self.keys.retain(|&k| k != code);
+        let held = |keys: &[u16], any: [u16; 2]| keys.iter().any(|k| any.contains(k));
+        if pressed && code == MENU_KEY && held(&self.keys, CTRL) && held(&self.keys, ALT) && held(&self.keys, SHIFT) {
+            self.open_overlay();
+            return;
+        }
+        if pressed {
+            self.keys.push(code);
+        }
+        if let Some(session) = &self.session {
+            session.send_key(code, pressed);
+        }
+    }
+
+    /// Capture the keyboards and mice in a game with its menu closed, and
+    /// give them back otherwise: the menu and the rest of the app go by
+    /// actions, like any app. What the PC was told is held is let go.
+    pub(crate) fn follow_capture(&mut self) {
+        let want = self.in_game();
+        if want == self.capturing {
+            return;
+        }
+        self.capturing = want;
+        self.keys.clear();
+        self.app.capture_input(want, want);
+        if !want {
+            if let Some(session) = &self.session {
+                session.release_all();
+            }
         }
     }
 

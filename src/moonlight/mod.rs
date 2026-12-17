@@ -7,6 +7,7 @@ mod discover;
 mod fake;
 pub mod http;
 mod input;
+mod keyboard;
 pub mod nvhttp;
 mod session;
 

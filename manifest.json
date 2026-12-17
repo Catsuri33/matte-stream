@@ -6,7 +6,7 @@
   "entrypoint": ["/app/bin/matte-stream"],
   "arch": "x86_64",
   "min_api": { "ui": 1, "lifecycle": 1, "player": 1, "notify": 1 },
-  "permissions": ["network", "input.gamepad"],
+  "permissions": ["network", "input.gamepad", "input.keyboard", "input.mouse"],
   "limits": { "memory_mib": 256, "pids": 64 },
   "color": "#3B5BDB",
   "mono": "Gs"

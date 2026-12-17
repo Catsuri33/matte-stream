@@ -6,18 +6,25 @@ Back leaves. Then the network: a made-up PC on this machine (QEMU's
 10.0.2.2) answers /serverinfo, the app asks it from its sandbox and lists
 it. Screenshots go to <out>.
 
-  tools/qemu-check.py <matte> <images> <oci> <out>
+  tools/qemu-check.py [--gui] <matte> <images> <oci> <out>
     <matte>   a Matte checkout at the commit Cargo.toml pins (its tools/)
     <images>  its qemu image, built (output/qemu/images)
     <oci>     what tools/oci.sh wrote (dist/oci)
+    --gui     instead of the checks: install it in a VM with a window, open
+              it, and leave it to you, to play against your own Sunshine
+              (the PC is 10.0.2.2). Its data (the PCs paired) is kept in
+              <out> for the next run. Click in the window to give the VM
+              the mouse; Ctrl+Alt+G takes it back.
 
 Run it where Matte's tools/qemu-apps.py runs (python3, QEMU).
 """
 import http.server, os, re, subprocess, sys, tarfile, threading, time
-if len(sys.argv) != 5 or sys.argv[1] in ("-h", "--help"):
+GUI = "--gui" in sys.argv[1:]
+ARGS = [a for a in sys.argv[1:] if a != "--gui"]
+if len(ARGS) != 4 or ARGS[0] in ("-h", "--help"):
     print(__doc__.strip())
-    sys.exit(0 if sys.argv[1:2] in (["-h"], ["--help"]) else 2)
-MATTE, IMAGES, OCI, OUT = sys.argv[1:5]
+    sys.exit(0 if ARGS[:1] in (["-h"], ["--help"]) else 2)
+MATTE, IMAGES, OCI, OUT = ARGS
 TOOLS = os.path.join(MATTE, "tools")
 VERSION = subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "version.sh")], capture_output=True, text=True, check=True).stdout.strip()
 os.makedirs(OUT, exist_ok=True)
@@ -61,12 +68,13 @@ with open(bundle, "r+b") as f:
 DATA = os.path.join(OUT, "data.ext4"); SEED = os.path.join(OUT, "seed")
 os.makedirs(SEED, exist_ok=True)
 open(os.path.join(SEED, "settings.toml"), "w").write("setup_version = 1\n")
-with open(DATA, "wb") as f:
-    f.truncate(600 * 1024 * 1024)
-subprocess.run([os.path.join(IMAGES, "..", "host", "sbin", "mkfs.ext4"), "-F", "-q", "-L", "data", "-d", SEED, DATA], check=True)
+if not (GUI and os.path.exists(DATA)):
+    with open(DATA, "wb") as f:
+        f.truncate(600 * 1024 * 1024)
+    subprocess.run([os.path.join(IMAGES, "..", "host", "sbin", "mkfs.ext4"), "-F", "-q", "-L", "data", "-d", SEED, DATA], check=True)
 if os.path.exists(QMP):
     os.remove(QMP)
-qemu = subprocess.Popen([os.path.join(IMAGES, "run-qemu.sh"), "headless", "--qmp", QMP, "--data", DATA],
+qemu = subprocess.Popen([os.path.join(IMAGES, "run-qemu.sh"), "window" if GUI else "headless", "--qmp", QMP, "--data", DATA],
                         stdin=subprocess.PIPE, stdout=open(SERIAL, "w"), stderr=subprocess.STDOUT)
 def sh(cmd, done, timeout=60):
     at = mark(); qemu.stdin.write(("\n" + cmd + "\n").encode()); qemu.stdin.flush()
@@ -86,6 +94,11 @@ try:
     at = mark()
     q.key("home", *["left"] * 10, "ret")
     check(wait_re(r"dev\.catsuri33\.stream drew its first frame", 20, at), "Game Stream drew on screen")
+    if GUI:
+        print("\nGame Stream is open in the window: add the PC 10.0.2.2 and play.\n"
+              "Close the window when you are done (the app's log: " + SERIAL + ").")
+        qemu.wait()
+        sys.exit(0)
     check(wait_for("the controllers are the app's", 10, at), "the shell gave it the controllers")
     pad = mark()
     qemu.stdin.write(b"\n/run/apps/input-fixture dualsense 3; echo 'pad''-gone'\n"); qemu.stdin.flush()

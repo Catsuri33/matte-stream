@@ -2210,7 +2210,7 @@ dependencies = [
 [[package]]
 name = "matte-api"
 version = "0.0.0-dev"
-source = "git+https://github.com/Catsuri33/tvos?rev=0d719701c06ebb8fed4e3de556243d9eb00040f2#0d719701c06ebb8fed4e3de556243d9eb00040f2"
+source = "git+https://github.com/Catsuri33/tvos?rev=8504016f5ee0ca8d336866260a7647178ea9e7bd#8504016f5ee0ca8d336866260a7647178ea9e7bd"
 dependencies = [
  "libc",
  "log",
@@ -2221,7 +2221,7 @@ dependencies = [
 [[package]]
 name = "matte-app-build"
 version = "0.0.0-dev"
-source = "git+https://github.com/Catsuri33/tvos?rev=0d719701c06ebb8fed4e3de556243d9eb00040f2#0d719701c06ebb8fed4e3de556243d9eb00040f2"
+source = "git+https://github.com/Catsuri33/tvos?rev=8504016f5ee0ca8d336866260a7647178ea9e7bd#8504016f5ee0ca8d336866260a7647178ea9e7bd"
 dependencies = [
  "slint-build",
 ]
@@ -2229,7 +2229,7 @@ dependencies = [
 [[package]]
 name = "matte-sdk"
 version = "0.0.0-dev"
-source = "git+https://github.com/Catsuri33/tvos?rev=0d719701c06ebb8fed4e3de556243d9eb00040f2#0d719701c06ebb8fed4e3de556243d9eb00040f2"
+source = "git+https://github.com/Catsuri33/tvos?rev=8504016f5ee0ca8d336866260a7647178ea9e7bd#8504016f5ee0ca8d336866260a7647178ea9e7bd"
 dependencies = [
  "libc",
  "log",

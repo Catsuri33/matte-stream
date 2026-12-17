@@ -158,6 +158,10 @@ struct Stream {
     /// The player has a stream of ours open.
     stream_open: bool,
     stats: play::Stats,
+    /// The keyboards and mice are ours (in a game, the menu closed), and
+    /// the keys held on them.
+    capturing: bool,
+    keys: Vec<u16>,
 }
 
 /// Work that waits for a script step.
@@ -171,6 +175,7 @@ fn with(f: impl FnOnce(&mut Stream)) {
     STREAM.with(|s| {
         if let Some(s) = s.borrow_mut().as_mut() {
             f(s);
+            s.follow_capture();
             s.sync();
         }
     });
@@ -386,6 +391,12 @@ impl Stream {
             }
             // In a game, the controllers are the game's.
             Event::Pad { pad, buttons, axes } if self.in_game() => self.game_pad(pad, buttons, &axes),
+            Event::Key { code, pressed } if self.in_game() => self.game_key(code, pressed),
+            Event::Pointer { dx, dy, buttons, wheel, hwheel } if self.in_game() => {
+                if let Some(session) = &self.session {
+                    session.send_pointer(dx, dy, buttons, wheel, hwheel);
+                }
+            }
             Event::Pad { pad, buttons, axes } => {
                 for a in self.pads.update(pad, buttons, &axes, self.started.elapsed()) {
                     self.action(a);
@@ -750,7 +761,8 @@ impl Stream {
     /// (typed on the system keyboard), `pad-added:<name>` (a controller,
     /// player 1, `_` for spaces), `pad:<button>` (pressed and let go on it:
     /// `south`, `east`, `back`, `up`, `down`, `left`, `right`, or `menu`,
-    /// the in-game menu's four).
+    /// the in-game menu's four), `key:<code>` (a keyboard key pressed, or
+    /// let go with `key:<code>:up`; evdev codes), `mouse:<dx>,<dy>[,<buttons>[,<wheel>]]`.
     fn script_step(&mut self, step: &str) -> bool {
         if step == "pin" {
             if let Some(start) = self.held.take() {
@@ -760,6 +772,24 @@ impl Stream {
         }
         if let Some(text) = step.strip_prefix("text:") {
             self.event(Event::Text(Some(text.to_string())));
+            return true;
+        }
+        if let Some(key) = step.strip_prefix("key:") {
+            let (code, pressed) = match key.strip_suffix(":up") {
+                Some(code) => (code, false),
+                None => (key, true),
+            };
+            let Ok(code) = code.parse() else { return false };
+            self.event(Event::Key { code, pressed });
+            return true;
+        }
+        if let Some(motion) = step.strip_prefix("mouse:") {
+            let Ok(n) = motion.split(',').map(str::parse).collect::<Result<Vec<i32>, _>>() else { return false };
+            let at = |i: usize| n.get(i).copied().unwrap_or(0);
+            if n.len() < 2 {
+                return false;
+            }
+            self.event(Event::Pointer { dx: at(0), dy: at(1), buttons: at(2) as u32, wheel: at(3), hwheel: 0 });
             return true;
         }
         if let Some(name) = step.strip_prefix("pad-added:") {
@@ -853,6 +883,8 @@ fn main() {
         session: None,
         stream_open: false,
         stats: play::Stats::default(),
+        capturing: false,
+        keys: Vec::new(),
     };
     stream.sync();
     STREAM.with(|s| *s.borrow_mut() = Some(stream));

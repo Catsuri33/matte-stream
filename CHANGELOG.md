@@ -28,6 +28,12 @@ follow [Semantic Versioning](https://semver.org/).
   game: Resume, Disconnect (the game goes on on the PC), Quit the game.
   A "Slow network" chip shows when the network struggles. A PC's options
   can quit the game it runs.
+- Keyboards and mice, wired or Bluetooth, in a game (Matte's
+  `input.keyboard` and `input.mouse`): every key goes to the PC at its
+  position, which applies its own layout; the mouse or touchpad moves,
+  clicks and scrolls. Ctrl+Alt+Shift+Q opens the menu over the game.
+  `tools/qemu-check.py --gui` installs the app in a QEMU window, to play
+  against a Sunshine on the same PC.
 - `matte-repo.toml`: this repository as a Matte app repository (App Store
   > Repositories > Add, `Catsuri33/matte-stream`), with the key releases
   are signed with.
