@@ -48,7 +48,8 @@ follow [Semantic Versioning](https://semver.org/).
   settings open from a gear at the top right.
 - A page for each game, as in a game library: a wide picture, Play (or
   Resume and Quit the game, or quitting the one the PC runs first), what
-  the game is about, its achievements, who made it, screenshots. Found by
+  the game is about, its achievements, who made it, screenshots (Down from
+  the buttons; OK shows one full screen, Left and Right go through them). Found by
   the game's name, with no account, on the Steam Store, then GOG, then
   Wikipedia (games of other stores, and apps), and kept in `/cache`.
 - `matte-repo.toml`: this repository as a Matte app repository (App Store

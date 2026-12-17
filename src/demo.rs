@@ -149,6 +149,7 @@ impl crate::details::Catalog for DemoCatalog {
                 trophies: (0..crate::details::TROPHIES).map(|i| Trophy { name: format!("Trophy {i}"), icon: format!("demo:trophy:{i}") }).collect(),
                 hero: Some("demo:hero".into()),
                 shots: (0..crate::details::SHOTS).map(|i| format!("demo:shot:{i}")).collect(),
+                full: (0..crate::details::SHOTS).map(|i| format!("demo:full:{i}")).collect(),
             }),
             "Celeste" => Some(Details { source: "Wikipedia".into(), description: "Celeste is a 2018 platform video game.".into(), ..Default::default() }),
             _ => None,
@@ -162,6 +163,7 @@ impl crate::details::Catalog for DemoCatalog {
             "demo:hero" => (1920, 620, [60u8, 20, 30], [200u8, 90, 40]),
             u if u.starts_with("demo:trophy:") => (64, 64, [200, 160 - n * 15, 40], [90, 50, 20 + n * 20]),
             u if u.starts_with("demo:shot:") => (600, 338, [30, 40 + n * 40, 90], [180, 100, 60 + n * 30]),
+            u if u.starts_with("demo:full:") => (1920, 1080, [30, 40 + n * 40, 90], [180, 100, 60 + n * 30]),
             _ => return None,
         };
         let picture = image::RgbImage::from_fn(w, h, |x, y| {

@@ -66,7 +66,12 @@ export component StreamWindow inherits Window {
     in property <[image]> trophies;
     in property <[Fact]> facts;
     in property <[image]> shots;
+    in property <int> focused-shot: -1;
     in property <string> source;
+    in property <bool> viewer;
+    in property <bool> has-full;
+    in property <image> full;
+    in property <string> viewer-count;
     // The settings: what's beside them.
     in property <string> info;
     in property <string> choice-parent;
@@ -133,7 +138,12 @@ export component StreamWindow inherits Window {
         trophies: root.trophies;
         facts: root.facts;
         shots: root.shots;
+        focused-shot: root.focused-shot;
         source: root.source;
+        viewer: root.viewer;
+        has-full: root.has-full;
+        full: root.full;
+        viewer-count: root.viewer-count;
     }
 
     // The settings: what the app is, beside them.

@@ -283,7 +283,6 @@ impl Stream {
             Screen::Choice(s) => s.choices(&self.config).len(),
             Screen::Hosts => self.cards(),
             Screen::Games { .. } => self.shown().len(),
-            Screen::GameMenu { .. } => self.page_count(),
             _ => self.rows().len(),
         }
     }
@@ -542,9 +541,7 @@ impl Stream {
                 None if action == Action::Up => self.zone = Zone::Top(BAR_SEARCH),
                 None => {}
             },
-            // A page's buttons, side by side.
-            (Screen::GameMenu { .. }, _, Action::Left | Action::Up) => self.focus = self.focus.saturating_sub(1),
-            (Screen::GameMenu { .. }, _, Action::Right | Action::Down) => self.focus = (self.focus + 1).min(count.saturating_sub(1)),
+            (Screen::GameMenu { .. }, ..) => self.page_go(action),
             (_, _, Action::Up) => self.focus = self.focus.saturating_sub(1),
             (_, _, Action::Down) => self.focus = (self.focus + 1).min(count.saturating_sub(1)),
             _ => {}
@@ -784,6 +781,10 @@ impl Stream {
     }
 
     fn back(&mut self) {
+        // On a page, a screenshot full screen closes first.
+        if matches!(self.screen, Screen::GameMenu { .. }) && self.page_back() {
+            return;
+        }
         match &self.screen {
             Screen::Hosts if self.managing => {
                 self.managing = false;

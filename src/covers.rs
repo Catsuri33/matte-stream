@@ -67,6 +67,15 @@ pub fn fitted(raw: &[u8], width: u32, height: u32) -> Option<Cover> {
     Some(SharedPixelBuffer::clone_from_slice(fitted.as_raw(), width, height))
 }
 
+/// A picture made to fit in `width` x `height`, whole (a screenshot shown
+/// full screen): its own proportions kept.
+pub fn contained(raw: &[u8], width: u32, height: u32) -> Option<Cover> {
+    let picture = image::load_from_memory(raw).map_err(|e| log::info!("stream: a picture: {e}")).ok()?;
+    let fitted = picture.resize(width, height, image::imageops::FilterType::CatmullRom).into_rgba8();
+    let (w, h) = fitted.dimensions();
+    Some(SharedPixelBuffer::clone_from_slice(fitted.as_raw(), w, h))
+}
+
 /// A picture as a backdrop of `width` x `height`: cut to it, blurred (at a
 /// tenth of the size, then enlarged smoothly: soft, never blocky).
 pub fn blurred(raw: &[u8], width: u32, height: u32) -> Option<Cover> {

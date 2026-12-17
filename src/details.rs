@@ -33,6 +33,17 @@ pub struct Details {
     pub hero: Option<String>,
     /// Screenshots' URLs, small ones.
     pub shots: Vec<String>,
+    /// The same screenshots, full size (for the viewer); kept before
+    /// there was one, a page has none: `full` makes them.
+    pub full: Vec<String>,
+}
+
+impl Details {
+    /// The full-size picture of screenshot `i`: as found, else from the
+    /// small one's URL (Steam's say their size: `.600x338.`).
+    pub fn full(&self, i: usize) -> Option<String> {
+        self.full.get(i).cloned().or_else(|| self.shots.get(i).map(|s| s.replace(".600x338.", ".1920x1080.")))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -115,6 +126,7 @@ fn steam_details(id: u64, d: &Value) -> Option<Details> {
         trophies,
         hero: Some(format!("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{id}/library_hero.jpg")),
         shots: list(&d["screenshots"], "path_thumbnail").into_iter().take(SHOTS).collect(),
+        full: list(&d["screenshots"], "path_full").into_iter().take(SHOTS).collect(),
     })
 }
 
@@ -312,7 +324,7 @@ mod tests {
                 "release_date": {"date": "30 Mar, 2023"},
                 "genres": [{"description": "Adventure"}, {"description": "RPG"}],
                 "achievements": {"total": 60, "highlighted": [{"name": "Lifted From the Deep", "path": "https://x/1.jpg"}]},
-                "screenshots": [{"path_thumbnail": "https://x/s1.jpg"}, {"path_thumbnail": "https://x/s2.jpg"}, {"path_thumbnail": "https://x/s3.jpg"}, {"path_thumbnail": "https://x/s4.jpg"}]
+                "screenshots": [{"path_thumbnail": "https://x/s1.jpg", "path_full": "https://x/f1.jpg"}, {"path_thumbnail": "https://x/s2.jpg"}, {"path_thumbnail": "https://x/s3.jpg"}, {"path_thumbnail": "https://x/s4.jpg"}]
             }),
         )
         .unwrap();
@@ -321,6 +333,11 @@ mod tests {
         assert_eq!(d.genres, ["Adventure", "RPG"]);
         assert_eq!((d.achievements, d.trophies[0].name.as_str()), (60, "Lifted From the Deep"));
         assert_eq!(d.shots.len(), SHOTS);
+        assert_eq!(d.full(0).as_deref(), Some("https://x/f1.jpg"));
+        // Kept before full sizes were: made from the small one's URL.
+        let old = Details { shots: vec!["https://x/ss_1.600x338.jpg".into()], ..Default::default() };
+        assert_eq!(old.full(0).as_deref(), Some("https://x/ss_1.1920x1080.jpg"));
+        assert_eq!(old.full(1), None);
         assert!(d.hero.unwrap().ends_with("/1562430/library_hero.jpg"));
         assert!(steam_details(1, &json!({"type": "dlc"})).is_none());
     }
