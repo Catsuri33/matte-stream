@@ -1,0 +1,239 @@
+// A PC's games, as a game library: a bar across the top (the search
+// field, the sort, the PC, the settings' gear), the focused game's cover
+// as a backdrop, the covers in a grid under the bar.
+
+import { Theme, Icons } from "@matte/theme.slint";
+import { Icon, ActivityIndicator } from "@matte/components.slint";
+import { GameTile, GameGrid } from "games.slint";
+import { RoundButton, PcSquare } from "pick.slint";
+
+// A pill of the bar: an icon and a label, white when focused.
+component BarPill {
+    in property <string> icon;
+    in property <string> text;
+    // The label is a placeholder: dimmer.
+    in property <bool> hint;
+    in property <bool> focused;
+    height: 64px;
+    property <length> grow: root.focused ? 3px : 0px;
+    Rectangle {
+        x: -root.grow;
+        y: -root.grow;
+        width: root.width + 2 * root.grow;
+        height: root.height + 2 * root.grow;
+        border-radius: self.height / 2;
+        background: root.focused ? Theme.focus : #2A2F37E6;
+        drop-shadow-offset-y: root.focused ? 8px : 0px;
+        drop-shadow-blur: root.focused ? 24px : 0px;
+        drop-shadow-color: root.focused ? #00000080 : transparent;
+        animate x, y, width, height { duration: Theme.focus-move; easing: Theme.ease; }
+    }
+    HorizontalLayout {
+        padding-left: 24px;
+        padding-right: 28px;
+        spacing: 14px;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            data: root.icon;
+            size: 28px;
+            color: root.focused ? Theme.ground : Theme.text-2;
+        }
+        Text {
+            text: root.text;
+            overflow: elide;
+            vertical-alignment: center;
+            color: root.focused ? Theme.ground : root.hint ? Theme.text-2 : Theme.text;
+            font-family: Theme.ui-font;
+            font-size: 26px;
+            font-weight: root.hint ? 500 : 600;
+        }
+    }
+}
+
+export component Library {
+    in property <image> logo;
+    in property <[GameTile]> games;
+    in property <int> focused;
+    // On the bar: 0 the search, 1 the sort, 2 the PC, 3 the gear; -1 the
+    // games.
+    in property <int> bar;
+    in property <string> query;
+    in property <string> sort;
+    in property <string> pc;
+    in property <string> pc-status;
+    in property <color> pc-color;
+    in property <string> heading;
+    in property <string> count;
+    in property <string> controllers;
+    // Asking the PC; or why there's nothing to show.
+    in property <bool> busy;
+    in property <string> empty;
+    in property <bool> has-backdrop;
+    in property <image> backdrop;
+    width: 1920px;
+    height: 1080px;
+
+    // The focused game's cover, far bigger than it is: blurred, it gives
+    // the screen its colours.
+    if root.has-backdrop: Image {
+        width: root.width;
+        height: root.height;
+        source: root.backdrop;
+        image-fit: cover;
+        opacity: 0.7;
+    }
+    Rectangle {
+        background: @linear-gradient(180deg, #0E0D0C80 0%, #0E0D0CC7 45%, Theme.ground 88%);
+    }
+
+    // The games, under the bar.
+    if root.games.length > 0: GameGrid {
+        x: Theme.margin-x - 20px;
+        y: 214px;
+        width: root.width - 2 * Theme.margin-x + 40px;
+        height: root.height - self.y;
+        games: root.games;
+        focused: root.bar < 0 ? root.focused : -1;
+    }
+    if root.games.length == 0: HorizontalLayout {
+        x: Theme.margin-x;
+        y: 240px;
+        width: 1200px;
+        height: 40px;
+        spacing: 16px;
+        alignment: start;
+        if root.busy: ActivityIndicator { y: (parent.height - self.height) / 2; size: 32px; }
+        Text {
+            text: root.empty;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            color: Theme.text-2;
+            font-family: Theme.ui-font;
+            font-size: 26px;
+        }
+    }
+
+    // What the grid holds.
+    HorizontalLayout {
+        x: Theme.margin-x;
+        y: 150px;
+        width: root.width - 2 * Theme.margin-x;
+        height: 40px;
+        spacing: 16px;
+        Text {
+            horizontal-stretch: 0;
+            text: root.heading;
+            vertical-alignment: center;
+            overflow: elide;
+            color: Theme.text;
+            font-family: Theme.ui-font;
+            font-size: 30px;
+            font-weight: 600;
+        }
+        Text {
+            horizontal-stretch: 0;
+            text: root.count;
+            vertical-alignment: center;
+            color: Theme.text-3;
+            font-family: Theme.ui-font;
+            font-size: 24px;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Icon {
+            y: (parent.height - self.height) / 2;
+            data: Icons.gamepad;
+            size: 24px;
+            color: Theme.text-3;
+        }
+        Text {
+            horizontal-stretch: 0;
+            text: root.controllers;
+            vertical-alignment: center;
+            color: Theme.text-3;
+            font-family: Theme.ui-font;
+            font-size: 22px;
+        }
+    }
+
+    // The bar.
+    Rectangle {
+        x: Theme.margin-x;
+        y: 52px;
+        width: 56px;
+        height: 56px;
+        border-radius: 14px;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.logo;
+        }
+    }
+    BarPill {
+        x: Theme.margin-x + 56px + 40px;
+        y: 48px;
+        width: 640px;
+        icon: Icons.search;
+        text: root.query != "" ? root.query : "Search games";
+        hint: root.query == "";
+        focused: root.bar == 0;
+    }
+    sort := BarPill {
+        x: Theme.margin-x + 56px + 40px + 640px + 20px;
+        y: 48px;
+        width: self.preferred-width;
+        icon: Icons.chapters;
+        text: root.sort;
+        focused: root.bar == 1;
+    }
+    gear := RoundButton {
+        x: root.width - Theme.margin-x - self.width;
+        y: 48px;
+        icon: Icons.gear;
+        focused: root.bar == 3;
+    }
+    // The PC: back to the PCs.
+    pc := Rectangle {
+        property <bool> focused: root.bar == 2;
+        property <length> grow: self.focused ? 3px : 0px;
+        x: gear.x - 20px - self.width;
+        y: 48px;
+        width: pc-row.preferred-width;
+        height: 64px;
+        Rectangle {
+            x: -pc.grow;
+            y: -pc.grow;
+            width: parent.width + 2 * pc.grow;
+            height: parent.height + 2 * pc.grow;
+            border-radius: self.height / 2;
+            background: pc.focused ? Theme.focus : transparent;
+            animate x, y, width, height { duration: Theme.focus-move; easing: Theme.ease; }
+        }
+        pc-row := HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 24px;
+            spacing: 14px;
+            PcSquare {
+                y: (parent.height - self.height) / 2;
+                size: 48px;
+                color: root.pc-color;
+            }
+            VerticalLayout {
+                alignment: center;
+                Text {
+                    text: root.pc;
+                    color: pc.focused ? Theme.ground : Theme.text;
+                    font-family: Theme.ui-font;
+                    font-size: 22px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: root.pc-status;
+                    color: pc.focused ? Theme.ground : Theme.text-2;
+                    font-family: Theme.ui-font;
+                    font-size: 18px;
+                }
+            }
+        }
+    }
+}

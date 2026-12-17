@@ -23,8 +23,9 @@ and on what Matte gives an app for games:
 
 | | |
 |---|---|
-| ![The PCs](docs/screenshots/pcs.png) | ![Pairing: the PIN to type on the PC](docs/screenshots/pin.png) |
-| ![A PC's games](docs/screenshots/games.png) | ![The streaming settings](docs/screenshots/settings.png) |
+| ![The PCs, as profiles](docs/screenshots/pcs.png) | ![A PC's games: the library, searched and sorted](docs/screenshots/games.png) |
+| ![Searching the games](docs/screenshots/search.png) | ![Another game while one runs: quit it, then play](docs/screenshots/game.png) |
+| ![Pairing: the PIN to type on the PC](docs/screenshots/pin.png) | ![The settings](docs/screenshots/settings.png) |
 | ![The menu over a game: Resume, Disconnect, Quit the game](docs/screenshots/menu.png) | |
 
 ## Install

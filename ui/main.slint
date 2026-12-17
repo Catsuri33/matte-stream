@@ -1,14 +1,17 @@
 // Game Stream's window, in Matte's design system (the same tokens and
-// components as Settings and Files): the PCs, pairing with one, its games,
-// the settings.
+// components as Settings and Files, the same looks as Jellyfin and
+// Encore): the PCs as profiles, pairing with one, its games as a library,
+// a running game's page, the settings.
 
 import { Theme, Icons } from "@matte/theme.slint";
 import { SettingRow, ChoiceRow } from "@matte/types.slint";
 import { ListRow, Hint, ActivityIndicator, Icon } from "@matte/components.slint";
 import { ChoiceScreen } from "@matte/choice.slint";
-import { GameTile, GameGrid } from "games.slint";
+import { GameTile } from "games.slint";
+import { PcCard, PcPicker } from "pick.slint";
+import { Library } from "library.slint";
 
-export { GameTile }
+export { GameTile, PcCard }
 
 export component StreamWindow inherits Window {
     preferred-width: 1920px;
@@ -16,10 +19,12 @@ export component StreamWindow inherits Window {
     // A game playing: the player's picture shows wherever the app draws
     // nothing.
     background: root.mode == 4 && root.started ? transparent : Theme.ground;
-    // What the screen shows under its heading: 0 the rows, 1 the PIN to
-    // type on the PC, 2 the games' grid, 3 one setting's options (a
-    // Choice screen, with its own heading), 4 a game (its menu in `rows`).
+    // What the screen shows: 0 the rows under a heading, 1 the PIN to type
+    // on the PC, 2 a PC's games (the library), 3 one setting's options (a
+    // Choice screen, with its own heading), 4 a game (its menu in `rows`),
+    // 5 the PCs, 6 a game's page (its cover, its rows).
     in property <int> mode;
+    in property <image> logo;
     in property <string> heading: "Game Stream";
     in property <string> subtitle;
     in property <[SettingRow]> rows;
@@ -27,6 +32,29 @@ export component StreamWindow inherits Window {
     in property <string> pin;
     in property <[GameTile]> games;
     in property <int> focused-game;
+    // The PCs: their cards, where the focus is (0 the gear, 1 the cards, 2
+    // Manage PCs), managing them.
+    in property <[PcCard]> pcs;
+    in property <int> zone;
+    in property <bool> managing;
+    // The library: the bar's focus (-1: the games), the search, the sort,
+    // the PC, what the grid holds, the backdrop.
+    in property <int> bar;
+    in property <string> query;
+    in property <string> sort;
+    in property <string> pc;
+    in property <string> pc-status;
+    in property <color> pc-color;
+    in property <string> grid-heading;
+    in property <string> grid-count;
+    in property <bool> busy;
+    in property <string> empty;
+    in property <bool> has-backdrop;
+    in property <image> backdrop;
+    // A game's page: its cover. The settings: what's beside them.
+    in property <bool> has-cover;
+    in property <image> cover;
+    in property <string> info;
     in property <string> choice-parent;
     in property <string> choice-intro;
     in property <[ChoiceRow]> choices;
@@ -45,10 +73,99 @@ export component StreamWindow inherits Window {
     in property <bool> poor;
     in property <string> starting;
 
-    if root.mode != 3 && root.mode != 4: VerticalLayout {
+    if root.mode == 5: PcPicker {
+        cards: root.pcs;
+        zone: root.zone;
+        focused: root.focused-row;
+        managing: root.managing;
+        title: root.heading;
+        subtitle: root.subtitle;
+        controllers: root.controllers;
+        logo: root.logo;
+    }
+
+    if root.mode == 2: Library {
+        logo: root.logo;
+        games: root.games;
+        focused: root.focused-game;
+        bar: root.bar;
+        query: root.query;
+        sort: root.sort;
+        pc: root.pc;
+        pc-status: root.pc-status;
+        pc-color: root.pc-color;
+        heading: root.grid-heading;
+        count: root.grid-count;
+        controllers: root.controllers;
+        busy: root.busy;
+        empty: root.empty;
+        has-backdrop: root.has-backdrop;
+        backdrop: root.backdrop;
+    }
+
+    // A game's page: its cover, far bigger, behind; the cover on the left,
+    // what can be done with the game on the right.
+    if root.mode == 6 && root.has-cover: Image {
+        width: root.width;
+        height: root.height;
+        source: root.cover;
+        image-fit: ImageFit.cover;
+        opacity: 0.55;
+    }
+    if root.mode == 6: Rectangle {
+        background: @linear-gradient(90deg, #0E0D0CBF 0%, #0E0D0CF2 50%, Theme.ground 100%);
+    }
+    if root.mode == 6: Rectangle {
         x: Theme.margin-x;
-        y: Theme.margin-y;
-        width: root.width - 2 * Theme.margin-x;
+        y: 160px;
+        width: 480px;
+        height: 640px;
+        border-radius: Theme.radius-tile;
+        clip: true;
+        background: Theme.surface-2;
+        drop-shadow-offset-y: 24px;
+        drop-shadow-blur: 48px;
+        drop-shadow-color: Theme.shadow-3;
+        if root.has-cover: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.cover;
+            image-fit: ImageFit.cover;
+        }
+        if !root.has-cover: Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            data: Icons.gamepad;
+            size: 120px;
+            color: Theme.text-3;
+        }
+    }
+
+    // The settings: what the app is, beside them.
+    if root.mode == 0 && root.info != "": Rectangle {
+        x: root.width - Theme.margin-x - self.width;
+        y: 260px;
+        width: 620px;
+        height: info-text.preferred-height + 64px;
+        border-radius: Theme.radius-panel;
+        border-width: 2px;
+        border-color: Theme.line;
+        info-text := Text {
+            x: 32px;
+            y: 32px;
+            width: parent.width - 64px;
+            text: root.info;
+            wrap: word-wrap;
+            color: Theme.text-2;
+            font-family: Theme.ui-font;
+            font-size: 24px;
+        }
+    }
+
+    if root.mode == 0 || root.mode == 1 || root.mode == 6: VerticalLayout {
+        x: root.mode == 6 ? Theme.margin-x + 480px + 80px : Theme.margin-x;
+        y: root.mode == 6 ? 160px : Theme.margin-y;
+        width: root.width - self.x - Theme.margin-x;
         height: root.height - 2 * Theme.margin-y - 36px - 24px;
         spacing: 8px;
         Text {
@@ -60,17 +177,17 @@ export component StreamWindow inherits Window {
             overflow: elide;
         }
         Text {
-            width: 1000px;
+            width: root.mode == 6 ? parent.width : 1000px;
             text: root.subtitle;
             color: Theme.text-2;
             font-family: Theme.ui-font;
             font-size: 24px;
             wrap: word-wrap;
         }
-        Rectangle { height: root.mode == 2 ? 16px : 40px; }
-        if root.mode == 0: VerticalLayout {
+        Rectangle { height: 40px; }
+        if root.mode == 0 || root.mode == 6: VerticalLayout {
             vertical-stretch: 0;
-            width: 1000px;
+            width: root.mode == 6 ? parent.width : 1000px;
             spacing: 8px;
             for r[i] in root.rows: ListRow {
                 height: 88px;
@@ -110,16 +227,8 @@ export component StreamWindow inherits Window {
                 wrap: word-wrap;
             }
         }
-        // Its own margins hold the focused card's growth: it goes past ours.
-        if root.mode == 2: GameGrid {
-            x: -20px;
-            width: parent.width + 40px;
-            vertical-stretch: 1;
-            games: root.games;
-            focused: root.focused-game;
-        }
         // The rows and the PIN sit at the top.
-        if root.mode != 2: Rectangle { vertical-stretch: 1; }
+        Rectangle { vertical-stretch: 1; }
     }
 
     if root.mode == 4 && !root.started: VerticalLayout {
@@ -216,9 +325,9 @@ export component StreamWindow inherits Window {
     }
 
     // A Choice screen has none, as in Matte's Settings: its options go down
-    // to the bottom.
-    // In a game, only over its menu, or while it starts.
-    if root.mode != 3 && (root.mode != 4 || root.overlay || !root.started): HorizontalLayout {
+    // to the bottom. Nor do the PCs and the library, as Jellyfin's and
+    // Encore's. In a game, only over its menu, or while it starts.
+    if (root.mode == 0 || root.mode == 1 || root.mode == 6) || (root.mode == 4 && (root.overlay || !root.started)): HorizontalLayout {
         x: Theme.margin-x;
         y: root.height - Theme.margin-y - self.height;
         width: root.width - 2 * Theme.margin-x;

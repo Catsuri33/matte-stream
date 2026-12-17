@@ -1,9 +1,9 @@
 //! Game Stream: play the games of a PC on the TV, streamed by Sunshine (the
 //! Moonlight protocol), with the box's controllers.
 //!
-//! The PCs (found on the network or added by address), pairing with one
-//! by PIN, its games as covers, how they are streamed (Settings), and
-//! playing them (`play`).
+//! The PCs (found on the network or added by address) as profiles,
+//! pairing with one by PIN, its games as a library (searched, sorted), how
+//! they are streamed (Settings, the gear), and playing them (`play`).
 
 // Copied unchanged from Matte (`examples/hello-sandboxed`): kept as it is
 // there (its format and lints), with the parts this app doesn't call.
@@ -17,6 +17,7 @@ mod system;
 mod backend;
 mod covers;
 mod demo;
+mod library;
 mod moonlight;
 mod nav;
 mod play;
@@ -38,6 +39,13 @@ use system::{Action, App, Event, RequestText, TextLayout, Tone};
 
 /// Rows on screen at once: the list scrolls by the focus past them.
 const VISIBLE_ROWS: usize = 7;
+/// The library's bar: the search, the sort, the PC, the gear.
+const BAR_SEARCH: usize = 0;
+const BAR_SORT: usize = 1;
+const BAR_PC: usize = 2;
+const BAR_GEAR: usize = 3;
+/// A PC's colour, by its id.
+const PC_COLORS: [u32; 8] = [0x3D6FD9, 0x7B4FD6, 0xC2457A, 0xD9793D, 0x2E9E83, 0x5B8C3A, 0xB8475A, 0x4A7FA8];
 /// The games' grid: the same as `ui/games.slint`'s.
 const GRID_COLUMNS: usize = 7;
 /// How often held directions on the controllers are looked at.
@@ -92,10 +100,28 @@ impl Controllers {
 /// A PC's games, or why there are none.
 type Games = Result<Vec<Game>, String>;
 
+/// Where the focus is, on the PCs and the library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Zone {
+    /// The bar across the top: the PCs' gear, or the library's item.
+    Top(usize),
+    /// The PCs' cards, the library's games.
+    Main,
+    /// Under the PCs: Manage PCs.
+    Below,
+}
+
+/// What the system keyboard was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    Address,
+    Search,
+}
+
 enum Screen {
-    /// The PCs, then "Add a PC" and the settings.
+    /// The PCs, then "Add a PC"; the gear above them, Manage PCs under.
     Hosts,
-    /// What can be done with a PC (Right on its row).
+    /// What can be done with a PC (chosen while managing them).
     HostMenu {
         host: String,
     },
@@ -147,8 +173,18 @@ struct Stream {
     /// The addresses asked now.
     asking: HashSet<String>,
     screen: Screen,
-    /// The row, the game or the option with the focus.
+    /// The row, the PC, the game or the option with the focus.
     focus: usize,
+    /// On the PCs and the library: the bar, the cards or games, or under.
+    zone: Zone,
+    /// The PCs' cards open their options.
+    managing: bool,
+    /// The library: what it's searched for, how it's sorted, what was played.
+    query: String,
+    library: library::Library,
+    asked: Asked,
+    /// The library left for the settings (its PC and games), to come back to.
+    kept: Option<(String, Games)>,
     controllers: Controllers,
     /// The controllers, as remotes outside a game.
     pads: nav::Pads,
@@ -219,12 +255,17 @@ impl Stream {
         self.hosts.iter().find(|h| h.id == id)
     }
 
-    /// The games on screen, if there are any to show as a grid.
-    fn grid(&self) -> Option<&[Game]> {
+    /// The library's games, as shown: searched, sorted.
+    fn shown(&self) -> Vec<Game> {
         match &self.screen {
-            Screen::Games { games: Some(Ok(g)), .. } if !g.is_empty() => Some(g),
-            _ => None,
+            Screen::Games { host, games: Some(Ok(g)) } => self.library.shown(host, g, &self.query, self.playing()),
+            _ => Vec::new(),
         }
+    }
+
+    /// The PCs' cards: "Add a PC" after them, but while managing them.
+    fn cards(&self) -> usize {
+        self.hosts.len() + usize::from(!self.managing)
     }
 
     /// What the focus can land on.
@@ -232,19 +273,15 @@ impl Stream {
         match &self.screen {
             Screen::Pairing { .. } | Screen::Playing { overlay: false, .. } => 0,
             Screen::Choice(s) => s.choices(&self.config).len(),
-            _ => self.grid().map_or_else(|| self.rows().len(), <[Game]>::len),
+            Screen::Hosts => self.cards(),
+            Screen::Games { .. } => self.shown().len(),
+            _ => self.rows().len(),
         }
     }
 
     fn rows(&self) -> Vec<SettingRow> {
         let row = |label: &str, description: &str, kind: i32| SettingRow { label: label.into(), description: description.into(), kind, ..Default::default() };
         match &self.screen {
-            Screen::Hosts => {
-                let mut rows: Vec<SettingRow> = self.hosts.iter().map(|h| host_row(h, self.asking.contains(&h.address))).collect();
-                rows.push(row("Add a PC", "Type its address: a PC running Sunshine on this network.", 3));
-                rows.push(SettingRow { value: self.config.summary().into(), ..row("Streaming settings", "", 3) });
-                rows
-            }
             Screen::HostMenu { host } => {
                 let Some(h) = self.host(host) else { return Vec::new() };
                 let first = match h.status {
@@ -269,15 +306,7 @@ impl Stream {
                 ..row(&format!("Quit {other}, then play"), &format!("{other} closes on the PC: what isn't saved is lost. Then {} starts.", game.name), 2)
             }],
             Screen::Playing { overlay: true, .. } => play::overlay_rows(),
-            Screen::Pairing { .. } | Screen::Choice(_) | Screen::Playing { .. } => Vec::new(),
-            Screen::Games { games, .. } => {
-                let note = |label: &str, description: String, busy: bool| SettingRow { busy, ..row(label, &description, 2) };
-                match games {
-                    None => vec![note("Asking for the games…", String::new(), true)],
-                    Some(Err(e)) => vec![note("No games", format!("The PC: {e}."), false)],
-                    Some(Ok(_)) => vec![note("No games", "Add some in Sunshine's web page, under Applications.".into(), false)],
-                }
-            }
+            Screen::Hosts | Screen::Games { .. } | Screen::Pairing { .. } | Screen::Choice(_) | Screen::Playing { .. } => Vec::new(),
         }
     }
 
@@ -288,7 +317,7 @@ impl Stream {
 
     /// The game running on the PC on screen, 0 if none.
     fn playing(&self) -> u32 {
-        let Screen::Games { host, .. } = &self.screen else { return 0 };
+        let (Screen::Games { host, .. } | Screen::GameMenu { host, .. }) = &self.screen else { return 0 };
         match self.host(host).map(|h| &h.status) {
             Some(Status::Online { current_game, .. }) => *current_game,
             _ => 0,
@@ -300,25 +329,31 @@ impl Stream {
         let Some(ui) = self.ui.upgrade() else { return };
         let mode = match &self.screen {
             Screen::Pairing { .. } => 1,
+            Screen::Games { .. } => 2,
             Screen::Choice(_) => 3,
             Screen::Playing { .. } => 4,
-            _ if self.grid().is_some() => 2,
+            Screen::Hosts => 5,
+            Screen::GameMenu { .. } => 6,
             _ => 0,
         };
         ui.set_mode(mode);
         ui.set_controllers(self.controllers.label().into());
+        let top = |zone: Zone| match zone {
+            Zone::Top(i) => i as i32,
+            _ => -1,
+        };
         match mode {
-            0 | 4 => {
+            0 | 4 | 6 => {
                 let start = (self.focus + 1).saturating_sub(VISIBLE_ROWS);
                 let shown: Vec<SettingRow> = self.rows().into_iter().skip(start).take(VISIBLE_ROWS).collect();
                 ui.set_rows(ModelRc::new(VecModel::from(shown)));
                 ui.set_focused_row((self.focus - start) as i32);
             }
             2 => {
+                let Screen::Games { host, games } = &self.screen else { unreachable!() };
                 let playing = self.playing();
-                let tiles: Vec<GameTile> = self
-                    .grid()
-                    .unwrap_or_default()
+                let shown = self.shown();
+                let tiles: Vec<GameTile> = shown
                     .iter()
                     .map(|g| {
                         let cover = self.covers.get(&g.id);
@@ -332,6 +367,53 @@ impl Stream {
                     .collect();
                 ui.set_games(ModelRc::new(VecModel::from(tiles)));
                 ui.set_focused_game(self.focus as i32);
+                ui.set_bar(top(self.zone));
+                ui.set_query(self.query.clone().into());
+                ui.set_sort(self.library.sort.label().into());
+                let pc = self.host(host);
+                ui.set_pc(pc.map(|h| h.name.clone()).unwrap_or_default().into());
+                ui.set_pc_color(pc_color(host));
+                let running = games.as_ref().and_then(|g| g.as_ref().ok()).and_then(|g| g.iter().find(|g| g.id == playing));
+                ui.set_pc_status(running.map_or_else(|| "Paired".to_string(), |g| format!("Playing {}", g.name)).into());
+                let n = shown.len();
+                ui.set_grid_heading(if self.query.is_empty() { "All games".into() } else { format!("Results for “{}”", self.query).into() });
+                ui.set_grid_count(
+                    match n {
+                        0 => String::new(),
+                        1 => "1 game".into(),
+                        n => format!("{n} games"),
+                    }
+                    .into(),
+                );
+                let pc_name = pc.map_or("the PC", |h| h.name.as_str());
+                let (busy, empty) = match games {
+                    None => (true, format!("Asking {pc_name} for its games…")),
+                    Some(Err(e)) => (false, format!("{pc_name}: {e}.")),
+                    Some(Ok(g)) if g.is_empty() => (false, "No games yet: add some in Sunshine's web page, under Applications.".to_string()),
+                    Some(Ok(_)) if n == 0 => (false, format!("No game matches “{}”.", self.query)),
+                    Some(Ok(_)) => (false, String::new()),
+                };
+                ui.set_busy(busy);
+                ui.set_empty(empty.into());
+                let backdrop = shown.get(self.focus).and_then(|g| self.covers.get(&g.id));
+                ui.set_has_backdrop(backdrop.is_some());
+                ui.set_backdrop(backdrop.cloned().unwrap_or_default());
+            }
+            5 => {
+                let cards: Vec<PcCard> = self
+                    .hosts
+                    .iter()
+                    .map(|h| pc_card(h, self.asking.contains(&h.address)))
+                    .chain((!self.managing).then(|| PcCard { name: "Add a PC".into(), add: true, ..Default::default() }))
+                    .collect();
+                ui.set_pcs(ModelRc::new(VecModel::from(cards)));
+                ui.set_focused_row(self.focus as i32);
+                ui.set_zone(match self.zone {
+                    Zone::Top(_) => 0,
+                    Zone::Main => 1,
+                    Zone::Below => 2,
+                });
+                ui.set_managing(self.managing);
             }
             3 => {
                 let Screen::Choice(s) = &self.screen else { unreachable!() };
@@ -353,9 +435,10 @@ impl Stream {
         let name = |id: &str| self.host(id).map(|h| h.name.clone()).unwrap_or_default();
         let (title, subtitle, pin, ok, back) = match &self.screen {
             Screen::Hosts if self.hosts.is_empty() => {
-                ("Game Stream".to_string(), "Play the games of a PC running Sunshine, with your controllers.".to_string(), "", "Choose", "Leave")
+                ("Game Stream".to_string(), "Play the games of a PC running Sunshine, with your controllers. Add your PC to start.".to_string(), "", "", "")
             }
-            Screen::Hosts => ("Game Stream".into(), "Choose the PC to play from.".into(), "", "Choose", "Leave"),
+            Screen::Hosts if self.managing => ("Manage PCs".into(), "Choose a PC to pair it again, quit its game, or forget it.".into(), "", "", ""),
+            Screen::Hosts => ("Play from which PC?".into(), String::new(), "", "", ""),
             Screen::HostMenu { host } => (name(host), self.host(host).map(|h| h.address.clone()).unwrap_or_default(), "", "Choose", "PCs"),
             Screen::Pairing { host, pin, .. } => (
                 format!("Pair with {}", self.host(host).map(|h| h.name.as_str()).unwrap_or("the PC")),
@@ -364,14 +447,7 @@ impl Stream {
                 "",
                 "Cancel",
             ),
-            Screen::Games { host, .. } => {
-                let ok = match self.grid() {
-                    Some(g) if g.get(self.focus).is_some_and(|g| g.id == self.playing()) => "Resume",
-                    Some(_) => "Play",
-                    None => "",
-                };
-                (name(host), "Choose a game.".into(), "", ok, "PCs")
-            }
+            Screen::Games { host, .. } => (name(host), String::new(), "", "", ""),
             Screen::GameMenu { host, game, other, .. } => {
                 let pc = name(host);
                 let subtitle = match other {
@@ -380,20 +456,36 @@ impl Stream {
                 };
                 (game.name.clone(), subtitle, "", "Choose", "Games")
             }
-            Screen::Settings => {
-                ("Streaming settings".into(), "How the PCs stream their games to this TV. The PC needs to handle what's chosen.".into(), "", "Change", "PCs")
-            }
+            Screen::Settings => (
+                "Settings".into(),
+                "How the PCs stream their games to this TV. The PC needs to handle what's chosen.".into(),
+                "",
+                "Change",
+                if self.kept.is_some() { "Games" } else { "PCs" },
+            ),
             Screen::Choice(s) => (s.label().into(), String::new(), "", "Choose", "Streaming settings"),
             Screen::Playing { name, started: true, .. } => (name.clone(), self.stats.line(), "", "Choose", "Resume"),
             Screen::Playing { name, .. } => (name.clone(), String::new(), "", "", "Cancel"),
         };
-        let right = matches!(self.screen, Screen::Hosts) && self.focus < self.hosts.len();
+        let info = match self.screen {
+            Screen::Settings => format!(
+                "Game Stream {}\nMoonlight's protocol, to play from Sunshine on Windows, Linux or macOS.\n\nOn a game, Ctrl+Alt+Shift+Q or Start + Select + LB + RB open its menu.",
+                env!("CARGO_PKG_VERSION")
+            ),
+            _ => String::new(),
+        };
+        ui.set_info(info.into());
+        let cover = match &self.screen {
+            Screen::GameMenu { game, .. } => self.covers.get(&game.id),
+            _ => None,
+        };
+        ui.set_has_cover(cover.is_some());
+        ui.set_cover(cover.cloned().unwrap_or_default());
         ui.set_heading(title.into());
         ui.set_subtitle(subtitle.into());
         ui.set_pin(pin.into());
         ui.set_ok_hint(ok.into());
         ui.set_back_hint(back.into());
-        ui.set_right_hint(if right { "Options".into() } else { Default::default() });
         self.sync_play(&ui);
     }
 
@@ -402,7 +494,7 @@ impl Stream {
             Event::Open(_) | Event::Visible(true) => self.look(),
             Event::Visible(false) | Event::Stop => self.away(),
             Event::Action(a) => self.action(a),
-            Event::Text(Some(address)) if !address.trim().is_empty() => self.probe(address.trim().to_string(), true),
+            Event::Text(Some(text)) => self.typed(text.trim().to_string()),
             Event::PadAdded { pad, name, player, rumble } => {
                 log::info!("stream: controller {pad}: {name} (player {player})");
                 self.controllers.0.insert(pad, Controller { player, name, rumble });
@@ -440,21 +532,29 @@ impl Stream {
         }
     }
 
-    /// The focus moves (or a PC's options open, to its right).
+    /// The focus moves.
     fn go(&mut self, action: Action) {
-        if let Some(g) = self.grid() {
-            if let Some(f) = nav::grid(self.focus, g.len(), GRID_COLUMNS, action) {
-                self.focus = f;
-            }
-            return;
-        }
-        match action {
-            Action::Up => self.focus = self.focus.saturating_sub(1),
-            Action::Down => self.focus = (self.focus + 1).min(self.count().saturating_sub(1)),
-            Action::Right if matches!(self.screen, Screen::Hosts) && self.focus < self.hosts.len() => {
-                let host = self.hosts[self.focus].id.clone();
-                self.show(Screen::HostMenu { host }, 0);
-            }
+        let count = self.count();
+        match (&self.screen, self.zone, action) {
+            // The PCs: the gear above the cards, Manage PCs under them.
+            (Screen::Hosts, Zone::Main, Action::Left) => self.focus = self.focus.saturating_sub(1),
+            (Screen::Hosts, Zone::Main, Action::Right) => self.focus = (self.focus + 1).min(count.saturating_sub(1)),
+            (Screen::Hosts, Zone::Main, Action::Up) => self.zone = Zone::Top(0),
+            (Screen::Hosts, Zone::Main, Action::Down) if !self.hosts.is_empty() => self.zone = Zone::Below,
+            (Screen::Hosts, Zone::Top(_), Action::Down) | (Screen::Hosts, Zone::Below, Action::Up) => self.zone = Zone::Main,
+            (Screen::Hosts, ..) => {}
+            // The library: its bar above the games.
+            (Screen::Games { .. }, Zone::Top(i), Action::Left) => self.zone = Zone::Top(i.saturating_sub(1)),
+            (Screen::Games { .. }, Zone::Top(i), Action::Right) => self.zone = Zone::Top((i + 1).min(BAR_GEAR)),
+            (Screen::Games { .. }, Zone::Top(_), Action::Down) if count > 0 => self.zone = Zone::Main,
+            (Screen::Games { .. }, Zone::Top(_), _) => {}
+            (Screen::Games { .. }, _, _) => match nav::grid(self.focus, count, GRID_COLUMNS, action) {
+                Some(f) => self.focus = f,
+                None if action == Action::Up => self.zone = Zone::Top(BAR_SEARCH),
+                None => {}
+            },
+            (_, _, Action::Up) => self.focus = self.focus.saturating_sub(1),
+            (_, _, Action::Down) => self.focus = (self.focus + 1).min(count.saturating_sub(1)),
             _ => {}
         }
     }
@@ -582,8 +682,13 @@ impl Stream {
     fn show(&mut self, screen: Screen, focus: usize) {
         self.epoch += 1;
         self.held = None;
+        // Managing the PCs goes on in a PC's options, not further.
+        if !matches!(screen, Screen::Hosts | Screen::HostMenu { .. }) {
+            self.managing = false;
+        }
         self.screen = screen;
         self.focus = focus;
+        self.zone = Zone::Main;
     }
 
     /// The PCs, with the focus on this one.
@@ -595,10 +700,23 @@ impl Stream {
     fn choose(&mut self) {
         let n = self.hosts.len();
         match &self.screen {
-            Screen::Hosts if self.focus == n => {
+            Screen::Hosts if self.zone == Zone::Top(0) => {
+                self.kept = None;
+                self.show(Screen::Settings, 0);
+            }
+            Screen::Hosts if self.zone == Zone::Below => {
+                self.managing = !self.managing;
+                self.zone = Zone::Main;
+                self.focus = 0;
+            }
+            Screen::Hosts if self.focus >= n => {
+                self.asked = Asked::Address;
                 self.app.text_input(RequestText { title: "PC address".into(), max_length: 253, layout: Some(TextLayout::Address), ..Default::default() })
             }
-            Screen::Hosts if self.focus == n + 1 => self.show(Screen::Settings, 0),
+            Screen::Hosts if self.managing => {
+                let host = self.hosts[self.focus].id.clone();
+                self.show(Screen::HostMenu { host }, 0);
+            }
             Screen::Hosts => self.open_host(self.hosts[self.focus].clone()),
             Screen::HostMenu { host } => {
                 let Some(h) = self.host(host).cloned() else { return };
@@ -612,8 +730,32 @@ impl Stream {
                 }
             }
             Screen::Pairing { .. } => {}
-            Screen::Games { host, games: Some(games) } if self.grid().is_some() => {
-                let Some(game) = self.grid().and_then(|g| g.get(self.focus)).cloned() else { return };
+            Screen::Games { .. } if self.zone == Zone::Top(BAR_SEARCH) => {
+                self.asked = Asked::Search;
+                let initial = (!self.query.is_empty()).then(|| self.query.clone());
+                self.app.text_input(RequestText {
+                    title: "Search games".into(),
+                    max_length: 100,
+                    initial,
+                    done_label: Some("Search".into()),
+                    ..Default::default()
+                });
+            }
+            Screen::Games { .. } if self.zone == Zone::Top(BAR_SORT) => {
+                self.library.sort = self.library.sort.next();
+                self.save_library();
+                self.focus = 0;
+            }
+            Screen::Games { host, .. } if self.zone == Zone::Top(BAR_PC) => {
+                let host = host.clone();
+                self.show_hosts(&host);
+            }
+            Screen::Games { host, games: Some(games) } if self.zone == Zone::Top(BAR_GEAR) => {
+                self.kept = Some((host.clone(), games.clone()));
+                self.show(Screen::Settings, 0);
+            }
+            Screen::Games { host, games: Some(games) } => {
+                let Some(game) = self.shown().get(self.focus).cloned() else { return };
                 let running = self.playing();
                 if running == 0 {
                     self.play(game);
@@ -670,22 +812,42 @@ impl Stream {
 
     fn back(&mut self) {
         match &self.screen {
+            Screen::Hosts if self.managing => {
+                self.managing = false;
+                self.zone = Zone::Below;
+            }
             Screen::Hosts => self.app.close(),
             Screen::Pairing { host, cancel, .. } => {
                 cancel.cancel();
                 let host = host.clone();
                 self.show_hosts(&host);
             }
+            // A search is let go first.
+            Screen::Games { .. } if !self.query.is_empty() => {
+                self.query.clear();
+                self.focus = 0;
+                self.zone = Zone::Main;
+            }
             Screen::HostMenu { host } | Screen::Games { host, .. } => {
                 let host = host.clone();
                 self.show_hosts(&host);
             }
             Screen::GameMenu { host, games, game, .. } => {
-                let at = games.as_ref().ok().and_then(|g| g.iter().position(|x| x.id == game.id)).unwrap_or(0);
-                let screen = Screen::Games { host: host.clone(), games: Some(games.clone()) };
-                self.show(screen, at);
+                let (host, games, id) = (host.clone(), games.clone(), game.id);
+                self.show(Screen::Games { host, games: Some(games) }, 0);
+                self.focus = self.shown().iter().position(|g| g.id == id).unwrap_or(0);
             }
-            Screen::Settings => self.show(Screen::Hosts, self.hosts.len() + 1),
+            // Back where the gear was.
+            Screen::Settings => match self.kept.take() {
+                Some((host, games)) => {
+                    self.show(Screen::Games { host, games: Some(games) }, 0);
+                    self.zone = Zone::Top(BAR_GEAR);
+                }
+                None => {
+                    self.show(Screen::Hosts, 0);
+                    self.zone = Zone::Top(0);
+                }
+            },
             Screen::Choice(s) => {
                 let row = Setting::ALL.iter().position(|x| x == s).unwrap_or(0);
                 self.show(Screen::Settings, row);
@@ -702,6 +864,11 @@ impl Stream {
         self.hosts.retain(|h| h.id != host.id);
         self.save();
         covers::forget(&self.cache, &host.id);
+        self.library.forget(&host.id);
+        self.save_library();
+        if self.hosts.is_empty() {
+            self.managing = false;
+        }
         self.app.flash(format!("{} forgotten", host.name), Tone::Success);
         self.show(Screen::Hosts, row);
         if host.paired() {
@@ -760,6 +927,7 @@ impl Stream {
     fn open_games_at(&mut self, id: String, game: Option<u32>) {
         let Some(host) = self.host(&id).cloned() else { return };
         self.show(Screen::Games { host: id, games: None }, 0);
+        self.query.clear();
         self.covers.clear();
         let epoch = self.epoch;
         let backend = self.backend.clone();
@@ -772,14 +940,37 @@ impl Stream {
                 if let (Ok(games), Some(host)) = (&r, s.host_of_screen()) {
                     s.fetch_covers(host, games.iter().map(|g| g.id).collect());
                 }
-                if let (Ok(games), Some(game)) = (&r, game) {
-                    s.focus = games.iter().position(|g| g.id == game).unwrap_or(0);
-                }
                 if let Screen::Games { games, .. } = &mut s.screen {
                     *games = Some(r);
                 }
+                if let Some(game) = game {
+                    s.focus = s.shown().iter().position(|g| g.id == game).unwrap_or(0);
+                }
             },
         );
+    }
+
+    /// What was typed on the system keyboard: a PC's address, or a search
+    /// (empty: none).
+    fn typed(&mut self, text: String) {
+        match self.asked {
+            Asked::Address if !text.is_empty() => self.probe(text, true),
+            Asked::Address => {}
+            Asked::Search if matches!(self.screen, Screen::Games { .. }) => {
+                self.query = text;
+                self.focus = 0;
+                if !self.shown().is_empty() {
+                    self.zone = Zone::Main;
+                }
+            }
+            Asked::Search => {}
+        }
+    }
+
+    fn save_library(&self) {
+        if let Err(e) = self.library.save(&self.dir) {
+            log::warn!("stream: can't save the library: {e}");
+        }
     }
 
     fn host_of_screen(&self) -> Option<Host> {
@@ -876,15 +1067,30 @@ fn choice_scroll(choices: &[settings::Choice], focus: usize) -> f32 {
     (bottom + CHOICE_BELOW - CHOICE_VIEWPORT).clamp(0.0, (content - CHOICE_VIEWPORT).max(0.0))
 }
 
-fn host_row(h: &Host, asking: bool) -> SettingRow {
-    let (value, tone, description) = match &h.status {
-        Status::Unknown => ("", 0, h.address.clone()),
-        Status::Offline(e) => ("No answer", 2, format!("{}: {e}. Is it on, with Sunshine running?", h.address)),
-        Status::Online { paired: true, current_game } if *current_game != 0 => ("Playing", 1, format!("{} · a game is running on it", h.address)),
-        Status::Online { paired: true, .. } => ("Paired", 1, h.address.clone()),
-        Status::Online { paired: false, .. } => ("Not paired", 0, format!("{} · choose it to pair this TV with it", h.address)),
+/// A PC's card: its name, where it stands, its colour.
+fn pc_card(h: &Host, asking: bool) -> PcCard {
+    let (status, tone, playing) = match &h.status {
+        _ if asking => ("Asking…".to_string(), 0, false),
+        Status::Unknown => (h.address.clone(), 0, false),
+        Status::Offline(_) => ("No answer".into(), 2, false),
+        Status::Online { paired: true, current_game } if *current_game != 0 => ("Paired".into(), 1, true),
+        Status::Online { paired: true, .. } => ("Paired".into(), 1, false),
+        Status::Online { paired: false, .. } => ("Not paired".into(), 0, false),
     };
-    SettingRow { label: h.name.clone().into(), value: value.into(), description: description.into(), tone, kind: 0, busy: asking, ..Default::default() }
+    PcCard { name: h.name.clone().into(), status: status.into(), tone, color: pc_color(&h.id), playing, busy: asking, add: false }
+}
+
+/// A PC's colour: always the same for its id.
+fn pc_color(id: &str) -> slint::Color {
+    let hash = id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
+    slint::Color::from_argb_encoded(0xFF00_0000 | PC_COLORS[hash as usize % PC_COLORS.len()])
+}
+
+/// The app's icon, for the bar.
+fn logo() -> Image {
+    let Ok(icon) = image::load_from_memory(include_bytes!("../stream-icon.png")) else { return Image::default() };
+    let icon = icon.resize_exact(56, 56, image::imageops::FilterType::Triangle).into_rgba8();
+    Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(icon.as_raw(), 56, 56))
 }
 
 fn main() {
@@ -910,17 +1116,24 @@ fn main() {
         }
     };
     let ui = StreamWindow::new().expect("the window");
+    ui.set_logo(logo());
     let stream = Stream {
         app: app.clone(),
         ui: ui.as_weak(),
         backend,
         hosts: store::load_hosts(&dir),
         config: settings::load(&dir),
+        library: library::Library::load(&dir),
         cache: app.cache_dir().to_path_buf(),
         dir,
         asking: HashSet::new(),
         screen: Screen::Hosts,
         focus: 0,
+        zone: Zone::Main,
+        managing: false,
+        query: String::new(),
+        asked: Asked::Address,
+        kept: None,
         controllers: Controllers::default(),
         pads: nav::Pads::default(),
         pad_timer: slint::Timer::default(),
@@ -972,22 +1185,25 @@ mod tests {
     }
 
     #[test]
-    fn a_pcs_row_says_where_it_stands() {
-        let mut h = Host { name: "GAMING-PC".into(), address: "192.168.1.20".into(), ..Default::default() };
-        let row = |h: &Host| {
-            let r = host_row(h, false);
-            (r.value.to_string(), r.tone)
+    fn a_pcs_card_says_where_it_stands() {
+        let mut h = Host { id: "PC1".into(), name: "GAMING-PC".into(), address: "192.168.1.20".into(), ..Default::default() };
+        let card = |h: &Host| {
+            let c = pc_card(h, false);
+            (c.status.to_string(), c.tone, c.playing)
         };
-        assert_eq!(row(&h), ("".into(), 0));
+        assert_eq!(card(&h), ("192.168.1.20".into(), 0, false));
         h.status = Status::Offline("it doesn't answer".into());
-        assert_eq!(row(&h), ("No answer".into(), 2));
+        assert_eq!(card(&h), ("No answer".into(), 2, false));
         h.status = Status::Online { paired: false, current_game: 0 };
-        assert_eq!(row(&h), ("Not paired".into(), 0));
+        assert_eq!(card(&h), ("Not paired".into(), 0, false));
         h.status = Status::Online { paired: true, current_game: 0 };
-        assert_eq!(row(&h), ("Paired".into(), 1));
+        assert_eq!(card(&h), ("Paired".into(), 1, false));
         h.status = Status::Online { paired: true, current_game: 7 };
-        assert_eq!(row(&h), ("Playing".into(), 1));
-        assert!(host_row(&h, true).busy);
+        assert_eq!(card(&h), ("Paired".into(), 1, true));
+        let asked = pc_card(&h, true);
+        assert!(asked.busy && asked.status == "Asking…");
+        // Its colour is its own, every time.
+        assert_eq!(pc_color("PC1"), pc_card(&h, false).color);
     }
 
     #[test]
