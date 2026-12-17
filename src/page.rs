@@ -5,14 +5,22 @@
 //! Left and Right go through them, Back closes it). Also the library's
 //! backdrop: the focused game's cover, blurred.
 //!
-//! Every picture is made the size it's shown, off the UI thread: the
-//! software renderer would scale it at every frame, blocky.
+//! Every picture is made the size it's shown, off the UI thread (the
+//! software renderer would scale it at every frame, blocky), and kept so.
+//! A page is made ready before it's opened: the focused game's once the
+//! focus stays on it a moment, and the whole library's, one by one, in the
+//! background. Its pictures come a few at a time; until its wide picture
+//! does, the library's backdrop stands in for it.
 
 use crate::backend::Game;
-use crate::details::{self, Details};
+use crate::details::{self, Catalog, Details, Fit};
 use crate::system::Action;
-use crate::{background, covers, later, library, work, Fact, Games, PageButton, Screen, Stream, StreamWindow, Zone};
+use crate::{background, covers, current, each, later, library, system, work, Fact, Games, PageButton, Screen, Stream, StreamWindow, Zone};
 use slint::{Image, ModelRc, VecModel};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 /// The sizes of `ui/page.slint`'s pictures, and of the library's backdrop.
 const HERO: (u32, u32) = (1920, 680);
@@ -24,15 +32,28 @@ const BACKDROP: (u32, u32) = (1920, 1080);
 const FULL: (u32, u32) = (1920, 1080);
 /// Backdrops kept: those of the games last focused.
 const BACKDROPS: usize = 8;
+/// Pictures asked at once (from one or two hosts: the stores' CDNs).
+const PICTURE_THREADS: usize = 4;
+/// The focus stays on a game this long: its page is made ready.
+const PREFETCH_AFTER: Duration = Duration::from_millis(300);
+/// Between two of the library's pages made ready, if the web was asked:
+/// gentle on the stores (the Steam Store answers some 200 requests in 5
+/// minutes).
+const WARM_GAP: Duration = Duration::from_secs(2);
 
 /// What a page has, as it comes.
 #[derive(Default)]
 pub(crate) struct Page {
-    /// `None` while asked; `Some(None)`: nothing found.
+    /// `None` while asked; `Some(None)`: nothing found, or nothing could
+    /// be asked (`failed`).
     details: Option<Option<Details>>,
+    failed: bool,
+    /// The library's backdrop, until the wide picture comes.
+    soft: Option<Image>,
     hero: Option<Image>,
     cover: Option<Image>,
-    trophies: Vec<Image>,
+    /// The achievements' icons, each with its place in the details' list.
+    trophies: Vec<(usize, Image)>,
     /// The screenshots, small, each with its place in the details' list.
     shots: Vec<(usize, Image)>,
     /// The screenshot focused (in `shots`), and the one shown full screen.
@@ -40,6 +61,26 @@ pub(crate) struct Page {
     viewer: Option<usize>,
     /// Screenshots full size, by their place in the details' list.
     full: std::collections::HashMap<usize, Image>,
+}
+
+impl Page {
+    /// Screenshot `i` came: in its place, the focus kept on the one it was
+    /// on (they come a few at a time, in any order).
+    fn add_shot(&mut self, i: usize, shot: Image) {
+        let at = self.shots.partition_point(|(j, _)| *j < i);
+        self.shots.insert(at, (i, shot));
+        if self.shots.len() > 1 && at <= self.shot {
+            self.shot += 1;
+        }
+        if let Some(v) = self.viewer.as_mut().filter(|v| at <= **v) {
+            *v += 1;
+        }
+    }
+
+    fn add_trophy(&mut self, i: usize, icon: Image) {
+        let at = self.trophies.partition_point(|(j, _)| *j < i);
+        self.trophies.insert(at, (i, icon));
+    }
 }
 
 /// What a page's button does.
@@ -52,35 +93,72 @@ enum Do {
     QuitThenPlay,
 }
 
+/// A picture of a page, to ask for.
+enum Picture {
+    Hero(String),
+    Shot(usize, String),
+    Trophy(usize, String),
+}
+
+/// Make `name`'s page ready: its details, its wide picture (the biggest
+/// to ask and to make). `Ok(true)`: the web was asked.
+fn warm(cache: &Path, catalog: &dyn Catalog, name: &str) -> Result<bool, String> {
+    let now = library::now();
+    let mut asked = !details::known(cache, name, now);
+    let found = details::find(cache, catalog, name, now)?;
+    if let Some(url) = found.and_then(|d| d.hero) {
+        if !details::settled(cache, &url, HERO, Fit::Fill) {
+            asked = true;
+            let _ = details::sized(cache, catalog, &url, HERO, Fit::Fill);
+        }
+    }
+    Ok(asked)
+}
+
+/// What a page says when there's nothing to say about the game.
+const NOTHING: &str = "Nothing found about it on the Steam Store, GOG or Wikipedia.";
+const UNREACHABLE: &str = "The Steam Store, GOG and Wikipedia couldn't be reached: its details will be looked for again next time.";
+
+/// What `follow_prefetch` waits on.
+fn prefetch_key(s: &Stream) -> Option<((String, u32), String)> {
+    let Screen::Games { host, .. } = &s.screen else { return None };
+    if s.zone != Zone::Main {
+        return None;
+    }
+    s.shown().get(s.focus).map(|g| ((host.clone(), g.id), g.name.clone()))
+}
+
 impl Stream {
     /// The page of `game`; its details and pictures come after.
     pub(crate) fn open_page(&mut self, host: String, games: Games, game: Game) {
+        let soft = self.backdrops.get(&(host.clone(), game.id)).cloned();
         self.show(Screen::GameMenu { host: host.clone(), games, game: game.clone() }, 0);
-        self.page = Page::default();
+        self.page = Page { soft, ..Page::default() };
         let epoch = self.epoch;
         let (cache, catalog) = (self.cache.clone(), self.catalog.clone());
         let name = game.name.clone();
         work(
-            move || {
-                let now = library::now();
-                details::sunshine(&name).map(Some).or_else(|| details::kept(&cache, &name, now)).unwrap_or_else(|| {
-                    let found = catalog.details(&name);
-                    details::keep(&cache, &name, now, &found);
-                    found
-                })
-            },
+            move || details::find(&cache, &*catalog, &name, library::now()),
             move |s, found| {
-                if s.epoch == epoch {
-                    s.page.details = Some(found.clone());
-                    s.page_pictures(&host, game.id, found);
+                if s.epoch != epoch {
+                    return;
                 }
+                let found = found.unwrap_or_else(|e| {
+                    log::info!("stream: details of {}: {e}", game.name);
+                    s.page.failed = true;
+                    None
+                });
+                s.page.details = Some(found.clone());
+                let soft = s.page.soft.is_some();
+                s.page_pictures(&host, game.id, found, soft);
             },
         );
     }
 
-    /// The page's pictures, each as it comes: the cover, the hero (else the
-    /// cover blurred), the achievements', the screenshots.
-    fn page_pictures(&self, host: &str, game: u32, found: Option<Details>) {
+    /// The page's pictures, each as it comes: the cover, then a few at a
+    /// time the hero (else the cover blurred, but for the backdrop standing
+    /// in: `soft`), the screenshots, the achievements'.
+    fn page_pictures(&self, host: &str, game: u32, found: Option<Details>, soft: bool) {
         let (epoch, cache, catalog) = (self.epoch, self.cache.clone(), self.catalog.clone());
         let host = host.to_string();
         background(move || {
@@ -95,28 +173,106 @@ impl Stream {
             if let Some(cover) = original.as_deref().and_then(|raw| covers::fitted(raw, COVER.0, COVER.1)) {
                 set(Box::new(move |p| p.cover = Some(Image::from_rgba8(cover))));
             }
-            let picture = |url: &str| details::picture(&cache, &*catalog, url);
-            let hero = found
-                .as_ref()
-                .and_then(|d| d.hero.as_deref())
-                .and_then(picture)
-                .and_then(|raw| covers::fitted(&raw, HERO.0, HERO.1))
-                .or_else(|| original.as_deref().and_then(|raw| covers::blurred(raw, HERO.0, HERO.1)));
-            if let Some(hero) = hero {
-                set(Box::new(move |p| p.hero = Some(Image::from_rgba8(hero))));
-            }
-            let Some(d) = found else { return };
-            for t in &d.trophies {
-                if let Some(icon) = picture(&t.icon).and_then(|raw| covers::fitted(&raw, TROPHY, TROPHY)) {
-                    set(Box::new(move |p| p.trophies.push(Image::from_rgba8(icon))));
+            let blurred = || if soft { None } else { original.as_deref().and_then(|raw| covers::blurred(raw, HERO.0, HERO.1)) };
+            let Some(d) = found else {
+                if let Some(hero) = blurred() {
+                    set(Box::new(move |p| p.hero = Some(Image::from_rgba8(hero))));
+                }
+                return;
+            };
+            let mut jobs = Vec::new();
+            match d.hero {
+                Some(url) => jobs.push(Picture::Hero(url)),
+                None => {
+                    if let Some(hero) = blurred() {
+                        set(Box::new(move |p| p.hero = Some(Image::from_rgba8(hero))));
+                    }
                 }
             }
-            for (i, url) in d.shots.iter().enumerate() {
-                if let Some(shot) = picture(url).and_then(|raw| covers::fitted(&raw, SHOT.0, SHOT.1)) {
-                    set(Box::new(move |p| p.shots.push((i, Image::from_rgba8(shot)))));
+            jobs.extend(d.shots.into_iter().enumerate().map(|(i, url)| Picture::Shot(i, url)));
+            jobs.extend(d.trophies.into_iter().enumerate().map(|(i, t)| Picture::Trophy(i, t.icon)));
+            let sized = |url: &str, size, fit| details::sized(&cache, &*catalog, url, size, fit);
+            each(jobs, PICTURE_THREADS, |job| {
+                // Left: the rest isn't asked.
+                if !current(epoch) {
+                    return;
                 }
-            }
+                match job {
+                    Picture::Hero(url) => {
+                        if let Some(hero) = sized(&url, HERO, Fit::Fill).or_else(blurred) {
+                            set(Box::new(move |p| p.hero = Some(Image::from_rgba8(hero))));
+                        }
+                    }
+                    Picture::Shot(i, url) => {
+                        if let Some(shot) = sized(&url, SHOT, Fit::Fill) {
+                            set(Box::new(move |p| p.add_shot(i, Image::from_rgba8(shot))));
+                        }
+                    }
+                    Picture::Trophy(i, url) => {
+                        if let Some(icon) = sized(&url, (TROPHY, TROPHY), Fit::Fill) {
+                            set(Box::new(move |p| p.add_trophy(i, Image::from_rgba8(icon))));
+                        }
+                    }
+                }
+            });
         });
+    }
+
+    /// The focused game of the library: its page made ready once the focus
+    /// stays on it a moment (passing over games asks for none).
+    pub(crate) fn follow_prefetch(&mut self) {
+        let focused = prefetch_key(self);
+        let key = focused.as_ref().map(|(k, _)| k.clone());
+        if key == self.prefetched {
+            return;
+        }
+        self.prefetched = key;
+        self.prefetch_timer.stop();
+        let Some((key, name)) = focused else { return };
+        self.prefetch_timer.start(slint::TimerMode::SingleShot, PREFETCH_AFTER, move || {
+            let (key, name) = (key.clone(), name.clone());
+            crate::with(move |s| {
+                if prefetch_key(s).is_some_and(|(k, _)| k == key) {
+                    let (cache, catalog) = (s.cache.clone(), s.catalog.clone());
+                    background(move || {
+                        if let Err(e) = warm(&cache, &*catalog, &name) {
+                            log::info!("stream: {name}'s page: {e}");
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    /// The pages of the library's games (`names`, in the order shown) made
+    /// ready one by one, in the background; until the network fails, or
+    /// it's stopped (a game played, the app left, another library).
+    pub(crate) fn warm_library(&mut self, names: Vec<String>) {
+        self.stop_warming();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.warming = stop.clone();
+        let (cache, catalog) = (self.cache.clone(), self.catalog.clone());
+        background(move || {
+            for name in names {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                match warm(&cache, &*catalog, &name) {
+                    Ok(true) if !system::headless() => std::thread::sleep(WARM_GAP),
+                    Ok(_) => {}
+                    // The network, or a source refusing: next time.
+                    Err(e) => {
+                        log::info!("stream: the library's pages, at {name}: {e}");
+                        return;
+                    }
+                }
+            }
+            details::trim(&cache, details::PICTURES_MAX);
+        });
+    }
+
+    pub(crate) fn stop_warming(&self) {
+        self.warming.store(true, Ordering::SeqCst);
     }
 
     /// The page's buttons: Play; Resume or Quit; or quitting the other game
@@ -173,7 +329,7 @@ impl Stream {
         self.page.full.retain(|k, _| k.abs_diff(i) <= 1);
         let (epoch, cache, catalog) = (self.epoch, self.cache.clone(), self.catalog.clone());
         background(move || {
-            let Some(full) = details::picture(&cache, &*catalog, &url).and_then(|raw| covers::contained(&raw, FULL.0, FULL.1)) else { return };
+            let Some(full) = details::sized(&cache, &*catalog, &url, FULL, Fit::Contain) else { return };
             later(move |s| {
                 if s.epoch == epoch {
                     s.page.full.insert(i, Image::from_rgba8(full));
@@ -246,7 +402,8 @@ impl Stream {
         ui.set_about(
             match d {
                 Some(d) if !d.description.is_empty() => d.description.clone(),
-                _ => "Nothing found about it on the Steam Store, GOG or Wikipedia.".into(),
+                _ if self.page.failed => UNREACHABLE.into(),
+                _ => NOTHING.into(),
             }
             .into(),
         );
@@ -263,11 +420,13 @@ impl Stream {
             .collect();
         ui.set_facts(ModelRc::new(VecModel::from(facts)));
         ui.set_source(d.map(|d| d.source.clone()).unwrap_or_default().into());
+        ui.set_has_soft(self.page.soft.is_some());
+        ui.set_soft(self.page.soft.clone().unwrap_or_default());
         ui.set_has_hero(self.page.hero.is_some());
         ui.set_hero(self.page.hero.clone().unwrap_or_default());
         ui.set_has_cover(self.page.cover.is_some());
         ui.set_cover(self.page.cover.clone().unwrap_or_default());
-        ui.set_trophies(ModelRc::new(VecModel::from(self.page.trophies.clone())));
+        ui.set_trophies(ModelRc::new(VecModel::from(self.page.trophies.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>())));
         ui.set_shots(ModelRc::new(VecModel::from(self.page.shots.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>())));
     }
 

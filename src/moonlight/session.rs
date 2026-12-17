@@ -9,7 +9,8 @@
 
 use super::input;
 use super::keyboard::{self, Modifiers};
-use crate::backend::{Error, Session, SessionEvent, Sinks};
+use super::meter::Meter;
+use crate::backend::{Cancel, Error, Session, SessionEvent, Sinks, StreamStats};
 use crate::sink::{Codec, Ivf, Wav};
 use moonlight_sys::ffi;
 use moonlight_sys::opus::{MultistreamDecoder, OpusConfig};
@@ -69,6 +70,17 @@ static EVENTS: Mutex<Option<Sender<SessionEvent>>> = Mutex::new(None);
 static FAILURE: Mutex<Option<String>> = Mutex::new(None);
 /// A session is under way.
 static ACTIVE: Mutex<bool> = Mutex::new(false);
+/// What the stream does, measured (`Meter`), and what it is: apart from
+/// `VIDEO`, which a write into the pipe holds as long as it blocks (the
+/// player paused): the statistics never wait on it.
+static MEASURED: Mutex<Option<Measured>> = Mutex::new(None);
+
+#[derive(Default)]
+struct Measured {
+    meter: Meter,
+    video: String,
+    audio: String,
+}
 
 /// A lock, even if a callback panicked holding it (it can't unwind into C
 /// anyway: the release build aborts).
@@ -84,6 +96,7 @@ fn tell(e: SessionEvent) {
 
 fn clear() {
     *lock(&VIDEO) = None;
+    *lock(&MEASURED) = None;
     *lock(&AUDIO) = None;
     *lock(&EVENTS) = None;
 }
@@ -101,6 +114,14 @@ unsafe extern "C" fn video_setup(format: c_int, width: c_int, height: c_int, rat
         return -1;
     };
     log::info!("stream: {codec:?}, {width}x{height} at {rate} fps");
+    if let Some(m) = lock(&MEASURED).as_mut() {
+        let name = match codec {
+            Codec::H264 => "H.264",
+            Codec::Hevc => "HEVC",
+            Codec::Av1 => "AV1",
+        };
+        m.video = format!("{name} · {width}×{height} · {rate} fps");
+    }
     let mut v = lock(&VIDEO);
     let Some(v) = v.as_mut() else { return -1 };
     let Some(pipe) = v.pipe.take() else { return -1 };
@@ -120,6 +141,17 @@ unsafe extern "C" fn video_submit(unit: ffi::PDECODE_UNIT) -> c_int {
     // SAFETY: the library hands a valid unit whose buffers live through the
     // call.
     let unit = unsafe { &*unit };
+    // SAFETY: a plain call, the library's own clock (its units' times).
+    let now = unsafe { ffi::LiGetMicroseconds() };
+    let key = unit.frameType == ffi::FRAME_TYPE_IDR as c_int;
+    let queued = now.saturating_sub(unit.enqueueTimeUs);
+    // Behind: refused, the library skips to the next key frame and asks
+    // the PC for one (`meter`).
+    let behind = lock(&MEASURED).as_mut().is_some_and(|m| m.meter.behind(now, unit.enqueueTimeUs, unit.frameNumber, key));
+    if behind {
+        log::info!("stream: {} ms behind: on to the next key frame", queued / 1000);
+        return ffi::DR_NEED_IDR;
+    }
     let mut parts: Vec<&[u8]> = Vec::new();
     let mut entry = unit.bufferList;
     while !entry.is_null() {
@@ -131,11 +163,16 @@ unsafe extern "C" fn video_submit(unit: ffi::PDECODE_UNIT) -> c_int {
     let mut v = lock(&VIDEO);
     let Some(v) = v.as_mut() else { return ffi::DR_OK as c_int };
     if let Some(ivf) = v.ivf.as_mut() {
+        let writing = std::time::Instant::now();
         if let Err(e) = ivf.picture(parts.iter().copied()) {
             // The player closed it: the stream is over.
             log::info!("stream: the video pipe: {e}");
             v.ivf = None;
             tell(SessionEvent::Ended(Some("the picture stopped".into())));
+        }
+        let written = writing.elapsed().as_micros() as u64;
+        if let Some(m) = lock(&MEASURED).as_mut() {
+            m.meter.picture(now, unit.frameNumber, unit.fullLength.max(0) as usize, unit.frameHostProcessingLatency, queued, written);
         }
     }
     ffi::DR_OK as c_int
@@ -161,6 +198,14 @@ unsafe extern "C" fn audio_init(_config: c_int, opus: ffi::POPUS_MULTISTREAM_CON
             return -1;
         }
     };
+    if let Some(m) = lock(&MEASURED).as_mut() {
+        let channels = match config.channels {
+            1 => "mono".to_string(),
+            2 => "stereo".to_string(),
+            n => format!("{n} channels"),
+        };
+        m.audio = format!("Opus · {} kHz · {channels}", config.sample_rate / 1000);
+    }
     let Some(pipe) = a.pipe.take() else { return -1 };
     match Wav::new(pipe, config.sample_rate, config.channels as u16) {
         Ok(wav) => {
@@ -248,7 +293,7 @@ struct Held {
 
 /// Connect, and stream into `sinks` until stopped. Blocks through the
 /// connection's stages (a few seconds).
-pub fn start(server: Server, stream: Stream, sinks: Sinks, events: Sender<SessionEvent>) -> Result<MoonlightSession, Error> {
+pub fn start(server: Server, stream: Stream, sinks: Sinks, events: Sender<SessionEvent>, cancel: &Cancel) -> Result<MoonlightSession, Error> {
     {
         let mut active = lock(&ACTIVE);
         if *active {
@@ -260,6 +305,7 @@ pub fn start(server: Server, stream: Stream, sinks: Sinks, events: Sender<Sessio
     *lock(&AUDIO) = Some(Audio { pipe: Some(sinks.audio), wav: None, decoder: None, pcm: Vec::new() });
     *lock(&EVENTS) = Some(events);
     *lock(&FAILURE) = None;
+    *lock(&MEASURED) = Some(Measured::default());
 
     let text = |s: &str| CString::new(s).map_err(|_| Error::Protocol(format!("{s:?}: a NUL inside")));
     let fail = |e: Error| {
@@ -320,7 +366,18 @@ pub fn start(server: Server, stream: Stream, sinks: Sinks, events: Sender<Sessio
         cl.rumble = Some(rumble);
         cl.connectionStatusUpdate = Some(status);
 
+        // Cancelled while connecting: the library stops at its next wait
+        // (it only sets a flag: safe from any thread).
+        // Checked first, as starting clears what interrupts it.
+        if cancel.cancelled() {
+            return Err(fail(Error::Cancelled));
+        }
+        cancel.on_cancel(Some(Box::new(|| ffi::LiInterruptConnection())));
         let r = ffi::LiStartConnection(&mut si, &mut sc, &mut cl, &mut dr, &mut ar, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0);
+        cancel.on_cancel(None);
+        if r != 0 && cancel.cancelled() {
+            return Err(fail(Error::Cancelled));
+        }
         if r != 0 {
             let why = lock(&FAILURE).take().unwrap_or_else(|| format!("the connection failed (error {r})"));
             return Err(fail(Error::Network(why)));
@@ -401,6 +458,33 @@ impl Session for MoonlightSession {
             unsafe { ffi::LiSendMouseButtonEvent(ffi::BUTTON_ACTION_RELEASE as c_char, button) };
         }
         held.buttons = 0;
+    }
+
+    fn stats(&self) -> StreamStats {
+        // SAFETY: plain calls, between the connection's start and its stop
+        // (the session lives that long).
+        let (now, rtt, audio_queued) = unsafe {
+            let (mut rtt, mut variance) = (0u32, 0u32);
+            let rtt = ffi::LiGetEstimatedRttInfo(&mut rtt, &mut variance).then_some((rtt, variance));
+            (ffi::LiGetMicroseconds(), rtt, ffi::LiGetPendingAudioDuration())
+        };
+        let measured = lock(&MEASURED);
+        let Some(m) = measured.as_ref() else { return StreamStats::default() };
+        let w = m.meter.window(now);
+        StreamStats {
+            video: m.video.clone(),
+            fps: w.fps,
+            kbps: w.kbps,
+            rtt_ms: rtt,
+            host_ms: w.host_ms,
+            queue_ms: w.queue_ms,
+            write_ms: w.write_ms,
+            lost: m.meter.lost,
+            catch_ups: m.meter.catch_ups,
+            skipped: m.meter.skipped,
+            audio: m.audio.clone(),
+            audio_queued_ms: audio_queued.max(0) as u32,
+        }
     }
 
     fn stop(self: Box<Self>) {

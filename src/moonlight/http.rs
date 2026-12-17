@@ -7,14 +7,16 @@
 //!
 //! `fetch` gets a public `https://` URL (the games' details, from the
 //! stores), checked as a browser does: the usual authorities, the name.
+//! Those connections stay open a while after an answer, for the next one.
 
 use crate::backend::{Cancel, Error};
 use openssl::pkey::{PKey, Private};
-use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
+use openssl::ssl::{SslConnector, SslMethod, SslStream, SslVerifyMode};
 use openssl::x509::X509;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// The longest answer taken: a game's cover is the biggest.
 const MAX_BODY: u64 = 32 << 20;
@@ -44,7 +46,7 @@ pub fn get(host: &str, port: u16, path: &str, query: &str, tls: Option<Tls>, tim
             let mut config = connector.configure().map_err(tls_err)?;
             config.set_verify_hostname(false);
             config.set_use_server_name_indication(false);
-            let tls_stream = config.connect("", stream).map_err(|e| Error::Tls(e.to_string()))?;
+            let tls_stream = config.connect("", stream).map_err(|e| if cancel.cancelled() { Error::Cancelled } else { Error::Tls(e.to_string()) })?;
             exchange(tls_stream, &request)
         }
     };
@@ -57,6 +59,16 @@ pub fn get(host: &str, port: u16, path: &str, query: &str, tls: Option<Tls>, tim
 
 /// The longest a store's answer may take, per read.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+/// A store's connection left open after an answer, for the next request:
+/// a page's pictures come from one or two hosts, each request over its own
+/// TLS handshake otherwise. Servers close theirs after a while.
+const IDLE_FOR: Duration = Duration::from_secs(20);
+/// Connections kept open, all hosts together (the pictures are asked a few
+/// at a time).
+const IDLE_MAX: usize = 8;
+
+type Idle = (String, Instant, SslStream<TcpStream>);
+static IDLE: Mutex<Vec<Idle>> = Mutex::new(Vec::new());
 
 /// `GET` a public `https://` URL (`//host/...` too, as GOG writes them),
 /// following a few redirects.
@@ -68,15 +80,11 @@ pub fn fetch(url: &str) -> Result<Vec<u8>, Error> {
             Some(i) => (&rest[..i], &rest[i..]),
             None => (rest, "/"),
         };
-        let stream = connect(host, 443)?;
-        stream.set_read_timeout(Some(FETCH_TIMEOUT)).map_err(net)?;
-        stream.set_write_timeout(Some(CONNECT_TIMEOUT)).map_err(net)?;
-        let tls = public_tls()?.connect(host, stream).map_err(|e| Error::Tls(e.to_string()))?;
         let request = format!(
-            "GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept: */*\r\nUser-Agent: matte-stream/{} (a Matte TV app)\r\n\r\n",
+            "GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive\r\nAccept: */*\r\nUser-Agent: matte-stream/{} (a Matte TV app)\r\n\r\n",
             env!("CARGO_PKG_VERSION")
         );
-        let raw = exchange(tls, &request).map_err(net)?;
+        let raw = over_tls(host, &request)?;
         match redirect(&raw) {
             Some(next) if next.starts_with('/') => url = format!("https://{host}{next}"),
             Some(next) => url = next,
@@ -84,6 +92,154 @@ pub fn fetch(url: &str) -> Result<Vec<u8>, Error> {
         }
     }
     Err(Error::Protocol("too many redirects".into()))
+}
+
+/// `request` to `host`, on a connection left open if there is one (if it
+/// was closed meanwhile, on a new one).
+fn over_tls(host: &str, request: &str) -> Result<Vec<u8>, Error> {
+    if let Some(mut tls) = idle(host) {
+        if let Ok((raw, open)) = ask(&mut tls, request) {
+            if open {
+                keep(host, tls);
+            }
+            return Ok(raw);
+        }
+    }
+    let stream = connect(host, 443)?;
+    stream.set_read_timeout(Some(FETCH_TIMEOUT)).map_err(net)?;
+    stream.set_write_timeout(Some(CONNECT_TIMEOUT)).map_err(net)?;
+    let mut tls = public_tls()?.connect(host, stream).map_err(|e| Error::Tls(e.to_string()))?;
+    let (raw, open) = ask(&mut tls, request).map_err(net)?;
+    if open {
+        keep(host, tls);
+    }
+    Ok(raw)
+}
+
+fn ask(s: &mut (impl Read + Write), request: &str) -> std::io::Result<(Vec<u8>, bool)> {
+    s.write_all(request.as_bytes())?;
+    s.flush()?;
+    read_response(s)
+}
+
+/// A connection to `host` left open, if a fresh one is.
+fn idle(host: &str) -> Option<SslStream<TcpStream>> {
+    let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+    idle.retain(|(_, at, _)| at.elapsed() < IDLE_FOR);
+    let i = idle.iter().rposition(|(h, ..)| h == host)?;
+    Some(idle.swap_remove(i).2)
+}
+
+fn keep(host: &str, tls: SslStream<TcpStream>) {
+    let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+    if idle.len() >= IDLE_MAX {
+        idle.remove(0);
+    }
+    idle.push((host.to_string(), Instant::now(), tls));
+}
+
+/// One whole response, read up to its end when its length is known, and
+/// whether the connection can take another request after it.
+fn read_response(s: &mut impl Read) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    let mut head = None;
+    loop {
+        if head.is_none() {
+            head = raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4);
+        }
+        if let Some(h) = head {
+            let (length, open) = framing(&raw[..h]);
+            let whole = match length {
+                Framing::Length(n) => (raw.len() >= h + n).then_some(h + n),
+                Framing::Chunked => chunked_len(&raw[h..]).map(|n| h + n),
+                Framing::ToTheEnd => None,
+            };
+            if let Some(end) = whole {
+                // Anything after it isn't an answer asked for.
+                let open = open && raw.len() == end;
+                raw.truncate(end);
+                return Ok((raw, open));
+            }
+        }
+        if raw.len() as u64 > MAX_BODY + 64 * 1024 {
+            return Err(std::io::Error::other("the answer is too big"));
+        }
+        let n = s.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+    }
+    if raw.is_empty() {
+        // A connection left open that the server closed.
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok((raw, false))
+}
+
+/// How a response's body ends.
+#[derive(Debug, PartialEq, Eq)]
+enum Framing {
+    Length(usize),
+    Chunked,
+    /// When the server closes the connection.
+    ToTheEnd,
+}
+
+/// From a response's headers: how its body ends, and whether the server
+/// keeps the connection open.
+fn framing(head: &[u8]) -> (Framing, bool) {
+    let head = String::from_utf8_lossy(head);
+    let mut lines = head.split("\r\n");
+    let status = lines.next().unwrap_or_default();
+    let code: u32 = status.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let mut open = status.starts_with("HTTP/1.1");
+    let mut framing = Framing::ToTheEnd;
+    for (name, value) in lines.filter_map(|l| l.split_once(':')) {
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("transfer-encoding") && value.eq_ignore_ascii_case("chunked") {
+            framing = Framing::Chunked;
+        } else if name.eq_ignore_ascii_case("content-length") && framing != Framing::Chunked {
+            if let Ok(n) = value.parse() {
+                framing = Framing::Length(n);
+            }
+        } else if name.eq_ignore_ascii_case("connection") {
+            open = !value.eq_ignore_ascii_case("close");
+        }
+    }
+    // These never have a body.
+    if code < 200 || code == 204 || code == 304 {
+        framing = Framing::Length(0);
+    }
+    if framing == Framing::ToTheEnd {
+        open = false;
+    }
+    (framing, open)
+}
+
+/// The length of a whole chunked body at the start of `data`, trailers
+/// included; `None` while it isn't all there.
+fn chunked_len(data: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    loop {
+        let eol = at + data[at..].windows(2).position(|w| w == b"\r\n")?;
+        let size = std::str::from_utf8(&data[at..eol]).ok()?.split(';').next()?.trim();
+        let size = usize::from_str_radix(size, 16).ok()?;
+        at = eol + 2;
+        if size == 0 {
+            // Trailers, if any, then an empty line.
+            let rest = &data[at..];
+            if rest.starts_with(b"\r\n") {
+                return Some(at + 2);
+            }
+            return rest.windows(4).position(|w| w == b"\r\n\r\n").map(|i| at + i + 4);
+        }
+        at += size + 2;
+        if at > data.len() {
+            return None;
+        }
+    }
 }
 
 /// Where a 3xx answer sends to.
@@ -227,6 +383,53 @@ mod tests {
         assert_eq!(parse_response(r).unwrap(), b"hello, world");
         let r = b"HTTP/1.0 200 OK\r\n\r\nto the end";
         assert_eq!(parse_response(r).unwrap(), b"to the end");
+    }
+
+    /// What a server sends, a few bytes at a time (as the network gives it).
+    struct Trickle<'a>(&'a [u8]);
+
+    impl Read for Trickle<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.0.len()).min(7);
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_response_is_read_to_its_end_and_the_connection_kept() {
+        // By length: kept for the next request.
+        let (raw, open) = read_response(&mut Trickle(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")).unwrap();
+        assert!(open);
+        assert_eq!(parse_response(&raw).unwrap(), b"hello");
+        // Bytes after it, never asked for: not kept, they'd be taken for
+        // the next answer.
+        let (raw, open) = read_response(&mut Trickle(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello, and more")).unwrap();
+        assert!(!open);
+        assert_eq!(parse_response(&raw).unwrap(), b"hello");
+        // By chunks, with a trailer.
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-T: 1\r\n\r\n";
+        let (raw, open) = read_response(&mut Trickle(chunked)).unwrap();
+        assert_eq!((parse_response(&raw).unwrap(), open), (b"hello".to_vec(), true));
+        // The server says it closes, or the body goes to the end: not kept.
+        let (_, open) = read_response(&mut Trickle(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nhi")).unwrap();
+        assert!(!open);
+        let (raw, open) = read_response(&mut Trickle(b"HTTP/1.0 200 OK\r\n\r\nto the end")).unwrap();
+        assert_eq!((parse_response(&raw).unwrap(), open), (b"to the end".to_vec(), false));
+        // A redirect without a body.
+        let (_, open) = read_response(&mut Trickle(b"HTTP/1.1 304 Not Modified\r\n\r\n")).unwrap();
+        assert!(open);
+        // A kept connection the server closed: nothing at all.
+        assert!(read_response(&mut Trickle(b"")).is_err());
+    }
+
+    #[test]
+    fn chunked_bodies_end_where_they_say() {
+        assert_eq!(chunked_len(b"5\r\nhello\r\n0\r\n\r\n"), Some(15));
+        assert_eq!(chunked_len(b"5\r\nhello\r\n0\r\nA: b\r\n\r\nmore"), Some(21));
+        assert_eq!(chunked_len(b"5\r\nhel"), None);
+        assert_eq!(chunked_len(b"5\r\nhello\r\n0\r\n"), None);
     }
 
     #[test]

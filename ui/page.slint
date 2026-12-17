@@ -67,6 +67,9 @@ component Heading inherits Text {
 }
 
 export component GamePage {
+    // The library's backdrop, until the wide picture comes over it.
+    in property <image> soft;
+    in property <bool> has-soft;
     in property <image> hero;
     in property <bool> has-hero;
     in property <image> cover;
@@ -96,13 +99,25 @@ export component GamePage {
     width: 1920px;
     height: 1080px;
 
-    // The wide picture, fading into the page.
-    if root.has-hero: Image {
+    // The wide picture, fading into the page; it dissolves in over the
+    // backdrop (cut to its height) as Home's featured pictures do.
+    if root.has-soft: Image {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: 680px;
+        source: root.soft;
+        image-fit: ImageFit.cover;
+    }
+    Image {
         x: 0;
         y: 0;
         width: root.width;
         height: 680px;
         source: root.hero;
+        image-fit: ImageFit.cover;
+        opacity: root.has-hero ? 1 : 0;
+        animate opacity { duration: Theme.featured-fade; easing: Theme.ease; }
     }
     Rectangle {
         x: 0;
