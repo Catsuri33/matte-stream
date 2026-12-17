@@ -97,6 +97,19 @@ mod tests {
         fn forget(&self, _: &Host) -> Result<(), Error> {
             unreachable!()
         }
+        fn start(
+            &self,
+            _: &Host,
+            _: u32,
+            _: &crate::settings::StreamConfig,
+            _: crate::backend::Sinks,
+            _: std::sync::mpsc::Sender<crate::backend::SessionEvent>,
+        ) -> Result<Box<dyn crate::backend::Session>, Error> {
+            unreachable!()
+        }
+        fn quit(&self, _: &Host) -> Result<(), Error> {
+            unreachable!()
+        }
     }
 
     #[test]

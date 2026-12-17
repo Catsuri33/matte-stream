@@ -21,6 +21,13 @@ follow [Semantic Versioning](https://semver.org/).
   forget it; the streaming settings (resolution, frame rate, bit rate,
   codec), kept in `/data`. Controllers move the focus outside a game, as
   the remote does.
+- Playing: the picture and the sound go to Matte's player as a realtime
+  stream (IVF and WAV on two pipes; Opus decoded by libopus, built in);
+  the controllers go to the PC, and its rumble comes back to them. Back,
+  or Start + Select + LB + RB on a controller, opens the menu over the
+  game: Resume, Disconnect (the game goes on on the PC), Quit the game.
+  A "Slow network" chip shows when the network struggles. A PC's options
+  can quit the game it runs.
 
 ### Fixed
 

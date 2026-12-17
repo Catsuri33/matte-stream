@@ -2,8 +2,8 @@
 //! Moonlight protocol), with the box's controllers.
 //!
 //! The PCs (found on the network or added by address), pairing with one
-//! by PIN, its games as covers, and how they are streamed (Settings).
-//! Playing them comes next (see the README's roadmap).
+//! by PIN, its games as covers, how they are streamed (Settings), and
+//! playing them (`play`).
 
 // Copied unchanged from Matte (`examples/hello-sandboxed`): kept as it is
 // there (its format and lints), with the parts this app doesn't call.
@@ -19,7 +19,9 @@ mod covers;
 mod demo;
 mod moonlight;
 mod nav;
+mod play;
 mod settings;
+mod sink;
 mod store;
 
 slint::include_modules!();
@@ -50,11 +52,34 @@ const CHOICE_ROW: f32 = 72.0;
 const CHOICE_ROW_TALL: f32 = 96.0;
 const CHOICE_GAP: f32 = 8.0;
 
-/// The controllers the app has, by the system's id: their player number.
+/// A controller the app has.
+struct Controller {
+    /// 1 for the first connected.
+    player: u8,
+    name: String,
+    rumble: bool,
+}
+
+/// The controllers the app has, by the system's id.
 #[derive(Default)]
-struct Controllers(BTreeMap<u64, u8>);
+struct Controllers(BTreeMap<u64, Controller>);
 
 impl Controllers {
+    /// The number a game knows it by: 0 for player 1. Moonlight has 16.
+    fn number(&self, pad: u64) -> Option<u8> {
+        self.0.get(&pad).map(|c| c.player.saturating_sub(1)).filter(|n| *n < 16)
+    }
+
+    /// Bit n: controller number n is there.
+    fn mask(&self) -> u16 {
+        self.0.keys().filter_map(|p| self.number(*p)).fold(0, |m, n| m | 1 << n)
+    }
+
+    /// The system's id of controller number `n`.
+    fn by_number(&self, n: u16) -> Option<u64> {
+        self.0.keys().copied().find(|p| self.number(*p).map(u16::from) == Some(n))
+    }
+
     fn label(&self) -> String {
         match self.0.len() {
             0 => "No controller".into(),
@@ -88,6 +113,15 @@ enum Screen {
     Settings,
     /// One setting's options.
     Choice(Setting),
+    /// A game, streamed: the picture under the app, which draws nothing
+    /// but its menu (`overlay`) once `started`.
+    Playing {
+        host: String,
+        game: u32,
+        name: String,
+        started: bool,
+        overlay: bool,
+    },
 }
 
 struct Stream {
@@ -119,6 +153,11 @@ struct Stream {
     /// Headless: the pairing, held until the script's `pin` step (the PIN
     /// typed on the PC).
     held: Option<Held>,
+    /// The game streamed, once it started.
+    session: Option<Box<dyn backend::Session>>,
+    /// The player has a stream of ours open.
+    stream_open: bool,
+    stats: play::Stats,
 }
 
 /// Work that waits for a script step.
@@ -176,7 +215,7 @@ impl Stream {
     /// What the focus can land on.
     fn count(&self) -> usize {
         match &self.screen {
-            Screen::Pairing { .. } => 0,
+            Screen::Pairing { .. } | Screen::Playing { overlay: false, .. } => 0,
             Screen::Choice(s) => s.choices(&self.config).len(),
             _ => self.grid().map_or_else(|| self.rows().len(), <[Game]>::len),
         }
@@ -198,11 +237,16 @@ impl Stream {
                     Status::Online { paired: false, .. } => row("Pair", "Shows a PIN to type on the PC.", 3),
                     _ => row("Try again", "Ask the PC again: it may be on now.", 2),
                 };
-                let forget = SettingRow { tone: 3, ..row("Forget this PC", "This TV and the PC forget each other: playing from it again takes a new PIN.", 2) };
-                vec![first, forget]
+                let mut rows = vec![first];
+                if self.running_game(h) {
+                    rows.push(row("Quit the game it's running", "It closes on the PC: what isn't saved is lost.", 2));
+                }
+                rows.push(SettingRow { tone: 3, ..row("Forget this PC", "This TV and the PC forget each other: playing from it again takes a new PIN.", 2) });
+                rows
             }
             Screen::Settings => Setting::ALL.iter().map(|s| SettingRow { value: s.value(&self.config).into(), ..row(s.label(), "", 3) }).collect(),
-            Screen::Pairing { .. } | Screen::Choice(_) => Vec::new(),
+            Screen::Playing { overlay: true, .. } => play::overlay_rows(),
+            Screen::Pairing { .. } | Screen::Choice(_) | Screen::Playing { .. } => Vec::new(),
             Screen::Games { games, .. } => {
                 let note = |label: &str, description: String, busy: bool| SettingRow { busy, ..row(label, &description, 2) };
                 match games {
@@ -212,6 +256,11 @@ impl Stream {
                 }
             }
         }
+    }
+
+    /// The PC is streaming a game (to this TV or another).
+    fn running_game(&self, h: &Host) -> bool {
+        matches!(h.status, Status::Online { paired: true, current_game } if current_game != 0)
     }
 
     /// The game running on the PC on screen, 0 if none.
@@ -229,13 +278,14 @@ impl Stream {
         let mode = match &self.screen {
             Screen::Pairing { .. } => 1,
             Screen::Choice(_) => 3,
+            Screen::Playing { .. } => 4,
             _ if self.grid().is_some() => 2,
             _ => 0,
         };
         ui.set_mode(mode);
         ui.set_controllers(self.controllers.label().into());
         match mode {
-            0 => {
+            0 | 4 => {
                 let start = (self.focus + 1).saturating_sub(VISIBLE_ROWS);
                 let shown: Vec<SettingRow> = self.rows().into_iter().skip(start).take(VISIBLE_ROWS).collect();
                 ui.set_rows(ModelRc::new(VecModel::from(shown)));
@@ -304,6 +354,8 @@ impl Stream {
                 ("Streaming settings".into(), "How the PCs stream their games to this TV. The PC needs to handle what's chosen.".into(), "", "Change", "PCs")
             }
             Screen::Choice(s) => (s.label().into(), String::new(), "", "Choose", "Streaming settings"),
+            Screen::Playing { name, started: true, .. } => (name.clone(), self.stats.line(), "", "Choose", "Resume"),
+            Screen::Playing { name, .. } => (name.clone(), String::new(), "", "", "Cancel"),
         };
         let right = matches!(self.screen, Screen::Hosts) && self.focus < self.hosts.len();
         ui.set_heading(title.into());
@@ -312,6 +364,7 @@ impl Stream {
         ui.set_ok_hint(ok.into());
         ui.set_back_hint(back.into());
         ui.set_right_hint(if right { "Options".into() } else { Default::default() });
+        self.sync_play(&ui);
     }
 
     fn event(&mut self, event: Event) {
@@ -320,14 +373,19 @@ impl Stream {
             Event::Visible(false) | Event::Stop => self.away(),
             Event::Action(a) => self.action(a),
             Event::Text(Some(address)) if !address.trim().is_empty() => self.probe(address.trim().to_string(), true),
-            Event::PadAdded { pad, name, player, .. } => {
+            Event::PadAdded { pad, name, player, rumble } => {
                 log::info!("stream: controller {pad}: {name} (player {player})");
-                self.controllers.0.insert(pad, player);
+                self.controllers.0.insert(pad, Controller { player, name, rumble });
+                self.pad_arrived(pad);
             }
             Event::PadRemoved(pad) => {
+                let number = self.controllers.number(pad);
                 self.controllers.0.remove(&pad);
                 self.pads.remove(pad);
+                self.pad_left(number);
             }
+            // In a game, the controllers are the game's.
+            Event::Pad { pad, buttons, axes } if self.in_game() => self.game_pad(pad, buttons, &axes),
             Event::Pad { pad, buttons, axes } => {
                 for a in self.pads.update(pad, buttons, &axes, self.started.elapsed()) {
                     self.action(a);
@@ -402,12 +460,14 @@ impl Stream {
         }
     }
 
-    /// Off screen: no more looking, the controllers are the system's, and
-    /// a pairing under way stops (the PC is told).
+    /// Off screen: no more looking, the controllers are the system's, a
+    /// pairing under way stops (the PC is told), and so does a game's
+    /// stream (the game goes on on the PC, to come back to).
     fn away(&mut self) {
         self.discovery = None;
         self.pads = nav::Pads::default();
         self.pad_timer.stop();
+        self.end_game(false, None);
         if let Screen::Pairing { cancel, .. } = &self.screen {
             cancel.cancel();
             self.screen = Screen::Hosts;
@@ -506,16 +566,23 @@ impl Stream {
             Screen::Hosts => self.open_host(self.hosts[self.focus].clone()),
             Screen::HostMenu { host } => {
                 let Some(h) = self.host(host).cloned() else { return };
+                let quit_row = self.running_game(&h).then_some(1);
                 if self.focus == 0 {
                     self.open_host(h);
+                } else if Some(self.focus) == quit_row {
+                    self.quit_game(h);
                 } else {
                     self.forget(h);
                 }
             }
             Screen::Pairing { .. } => {}
             Screen::Games { .. } if self.grid().is_some() => {
-                self.app.flash("Playing comes with the next version of Game Stream.", Tone::Info);
+                let game = self.grid().and_then(|g| g.get(self.focus)).cloned();
+                if let Some(game) = game {
+                    self.play(game);
+                }
             }
+            Screen::Playing { .. } => self.overlay_choose(),
             Screen::Games { .. } => {}
             Screen::Settings => {
                 let s = Setting::ALL[self.focus];
@@ -563,6 +630,7 @@ impl Stream {
                 let row = Setting::ALL.iter().position(|x| x == s).unwrap_or(0);
                 self.show(Screen::Settings, row);
             }
+            Screen::Playing { .. } => self.overlay_back(),
         }
     }
 
@@ -624,6 +692,12 @@ impl Stream {
     }
 
     fn open_games(&mut self, id: String) {
+        self.open_games_at(id, None);
+    }
+
+    /// A PC's games, the focus on `game` once they come (the one just
+    /// played).
+    fn open_games_at(&mut self, id: String, game: Option<u32>) {
         let Some(host) = self.host(&id).cloned() else { return };
         self.show(Screen::Games { host: id, games: None }, 0);
         self.covers.clear();
@@ -637,6 +711,9 @@ impl Stream {
                 }
                 if let (Ok(games), Some(host)) = (&r, s.host_of_screen()) {
                     s.fetch_covers(host, games.iter().map(|g| g.id).collect());
+                }
+                if let (Ok(games), Some(game)) = (&r, game) {
+                    s.focus = games.iter().position(|g| g.id == game).unwrap_or(0);
                 }
                 if let Screen::Games { games, .. } = &mut s.screen {
                     *games = Some(r);
@@ -670,9 +747,10 @@ impl Stream {
     }
 
     /// Script steps of its own: `pin` (typed on the PC), `text:<address>`
-    /// (typed on the system keyboard), `pad:<button>` (pressed and let go
-    /// on a controller: `south`, `east`, `back`, `up`, `down`, `left`,
-    /// `right`).
+    /// (typed on the system keyboard), `pad-added:<name>` (a controller,
+    /// player 1, `_` for spaces), `pad:<button>` (pressed and let go on it:
+    /// `south`, `east`, `back`, `up`, `down`, `left`, `right`, or `menu`,
+    /// the in-game menu's four).
     fn script_step(&mut self, step: &str) -> bool {
         if step == "pin" {
             if let Some(start) = self.held.take() {
@@ -684,9 +762,14 @@ impl Stream {
             self.event(Event::Text(Some(text.to_string())));
             return true;
         }
+        if let Some(name) = step.strip_prefix("pad-added:") {
+            self.event(Event::PadAdded { pad: 1, name: name.replace('_', " "), player: 1, rumble: true });
+            return true;
+        }
         if let Some(name) = step.strip_prefix("pad:") {
             use matte_sdk::buttons as b;
             let bit = match name {
+                "menu" => b::START | b::BACK | b::LEFT_SHOULDER | b::RIGHT_SHOULDER,
                 "south" => b::SOUTH,
                 "east" => b::EAST,
                 "back" => b::BACK,
@@ -767,10 +850,14 @@ fn main() {
         epoch: 0,
         discovery: None,
         held: None,
+        session: None,
+        stream_open: false,
+        stats: play::Stats::default(),
     };
     stream.sync();
     STREAM.with(|s| *s.borrow_mut() = Some(stream));
     app.on_event(|event| with(|s| s.event(event)));
+    app.on_player(|e| later(move |s| s.player_event(e)));
     app.on_script_step(|step| {
         let mut known = false;
         with(|s| known = s.script_step(step));
@@ -787,13 +874,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_controllers_are_counted() {
+    fn the_controllers_are_counted_and_numbered() {
+        let pad = |player| Controller { player, name: "Pad".into(), rumble: true };
         let mut c = Controllers::default();
-        assert_eq!(c.label(), "No controller");
-        c.0.insert(7, 1);
+        assert_eq!((c.label(), c.mask()), ("No controller".into(), 0));
+        c.0.insert(7, pad(1));
         assert_eq!(c.label(), "1 controller");
-        c.0.insert(9, 2);
+        c.0.insert(9, pad(3));
         assert_eq!(c.label(), "2 controllers");
+        assert_eq!((c.number(7), c.number(9), c.number(8)), (Some(0), Some(2), None));
+        assert_eq!(c.mask(), 0b101);
+        assert_eq!((c.by_number(2), c.by_number(1)), (Some(9), None));
+        // Past what a game knows: left out.
+        c.0.insert(11, pad(17));
+        assert_eq!(c.mask(), 0b101);
     }
 
     #[test]
