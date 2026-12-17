@@ -85,7 +85,14 @@ export component GamePage {
     in property <[image]> trophies;
     in property <[Fact]> facts;
     in property <[image]> shots;
+    // The screenshot focused (-1: the buttons have the focus).
+    in property <int> focused-shot: -1;
     in property <string> source;
+    // A screenshot full screen: open, come, "2 of 3".
+    in property <bool> viewer;
+    in property <bool> has-full;
+    in property <image> full;
+    in property <string> viewer-count;
     width: 1920px;
     height: 1080px;
 
@@ -212,14 +219,37 @@ export component GamePage {
             font-size: 24px;
         }
     }
+    // Focused, one grows a little in a white ring, as a game's cover does.
     for s[i] in root.shots: Rectangle {
-        x: Theme.margin-x + i * (320px + 40px);
-        y: 860px;
-        width: 320px;
-        height: 180px;
-        border-radius: Theme.radius-chip;
-        clip: true;
-        Image { source: s; }
+        property <bool> focused: root.focused-shot == i;
+        property <length> grow: self.focused ? 8px : 0px;
+        x: Theme.margin-x + i * (320px + 40px) - self.grow;
+        y: 860px - self.grow;
+        width: 320px + 2 * self.grow;
+        height: 180px + 2 * self.grow;
+        animate x, y, width, height { duration: Theme.focus-move; easing: Theme.ease; }
+        Rectangle {
+            border-radius: Theme.radius-chip;
+            clip: true;
+            background: Theme.surface-2;
+            drop-shadow-offset-y: parent.focused ? 16px : 0px;
+            drop-shadow-blur: parent.focused ? 36px : 0px;
+            drop-shadow-color: parent.focused ? Theme.shadow-2 : transparent;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: s;
+            }
+        }
+        if self.focused: Rectangle {
+            x: -6px;
+            y: -6px;
+            width: parent.width + 12px;
+            height: parent.height + 12px;
+            border-radius: Theme.radius-chip + 6px;
+            border-width: 4px;
+            border-color: Theme.focus;
+        }
     }
 
     // Achievements and the facts, on the right.
@@ -284,5 +314,63 @@ export component GamePage {
         color: Theme.text-3;
         font-family: Theme.ui-font;
         font-size: 20px;
+    }
+
+    // A screenshot, full screen, over the page.
+    if root.viewer: Rectangle {
+        background: #000000;
+        if root.has-full: Image {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: self.source.width * 1phx;
+            height: self.source.height * 1phx;
+            source: root.full;
+        }
+        if !root.has-full: ActivityIndicator {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            size: 56px;
+        }
+        // Which one, and how to go through them or back, on a soft pill.
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - Theme.margin-y - self.height;
+            width: viewer-row.preferred-width;
+            height: 52px;
+            border-radius: 26px;
+            background: #0E0D0CCC;
+            viewer-row := HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 24px;
+                spacing: 14px;
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    data: Icons.chevron-left;
+                    size: 24px;
+                    color: Theme.text-2;
+                }
+                Text {
+                    text: root.viewer-count;
+                    vertical-alignment: center;
+                    color: Theme.text;
+                    font-family: Theme.ui-font;
+                    font-size: 22px;
+                    font-weight: 600;
+                }
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    data: Icons.chevron-right;
+                    size: 24px;
+                    color: Theme.text-2;
+                }
+                Text {
+                    text: "Back to close";
+                    vertical-alignment: center;
+                    color: Theme.text-2;
+                    font-family: Theme.ui-font;
+                    font-size: 22px;
+                }
+            }
+        }
     }
 }

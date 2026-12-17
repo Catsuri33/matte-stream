@@ -1,14 +1,17 @@
 //! A game's page (OK on a game of the library), as in a game library: its
 //! pictures, Play (or Resume and Quit, or quitting the game the PC runs
-//! first), and its details, looked for by name (`details`). Also the
-//! library's backdrop: the focused game's cover, blurred.
+//! first), and its details, looked for by name (`details`). Down from the
+//! buttons, its screenshots; OK on one shows it full screen (the viewer:
+//! Left and Right go through them, Back closes it). Also the library's
+//! backdrop: the focused game's cover, blurred.
 //!
 //! Every picture is made the size it's shown, off the UI thread: the
 //! software renderer would scale it at every frame, blocky.
 
 use crate::backend::Game;
 use crate::details::{self, Details};
-use crate::{background, covers, later, library, work, Fact, Games, PageButton, Screen, Stream, StreamWindow};
+use crate::system::Action;
+use crate::{background, covers, later, library, work, Fact, Games, PageButton, Screen, Stream, StreamWindow, Zone};
 use slint::{Image, ModelRc, VecModel};
 
 /// The sizes of `ui/page.slint`'s pictures, and of the library's backdrop.
@@ -17,6 +20,8 @@ const COVER: (u32, u32) = (240, 320);
 const TROPHY: u32 = 64;
 const SHOT: (u32, u32) = (320, 180);
 const BACKDROP: (u32, u32) = (1920, 1080);
+/// A screenshot full screen: fitted inside it.
+const FULL: (u32, u32) = (1920, 1080);
 /// Backdrops kept: those of the games last focused.
 const BACKDROPS: usize = 8;
 
@@ -28,7 +33,13 @@ pub(crate) struct Page {
     hero: Option<Image>,
     cover: Option<Image>,
     trophies: Vec<Image>,
-    shots: Vec<Image>,
+    /// The screenshots, small, each with its place in the details' list.
+    shots: Vec<(usize, Image)>,
+    /// The screenshot focused (in `shots`), and the one shown full screen.
+    shot: usize,
+    viewer: Option<usize>,
+    /// Screenshots full size, by their place in the details' list.
+    full: std::collections::HashMap<usize, Image>,
 }
 
 /// What a page's button does.
@@ -100,9 +111,9 @@ impl Stream {
                     set(Box::new(move |p| p.trophies.push(Image::from_rgba8(icon))));
                 }
             }
-            for url in &d.shots {
+            for (i, url) in d.shots.iter().enumerate() {
                 if let Some(shot) = picture(url).and_then(|raw| covers::fitted(&raw, SHOT.0, SHOT.1)) {
-                    set(Box::new(move |p| p.shots.push(Image::from_rgba8(shot))));
+                    set(Box::new(move |p| p.shots.push((i, Image::from_rgba8(shot)))));
                 }
             }
         });
@@ -122,11 +133,68 @@ impl Stream {
         }
     }
 
-    pub(crate) fn page_count(&self) -> usize {
-        self.page_actions().len()
+    /// The focus moves: between the buttons, down to the screenshots, or
+    /// to the next one in the viewer.
+    pub(crate) fn page_go(&mut self, action: Action) {
+        let shots = self.page.shots.len();
+        let step = |at: usize, n: usize| match action {
+            Action::Left => at.saturating_sub(1),
+            Action::Right => (at + 1).min(n.saturating_sub(1)),
+            _ => at,
+        };
+        if let Some(at) = self.page.viewer {
+            let next = step(at, shots);
+            if next != at {
+                self.page.shot = next;
+                self.view(next);
+            }
+            return;
+        }
+        match (self.zone, action) {
+            (Zone::Below, Action::Up) => self.zone = Zone::Main,
+            (Zone::Below, _) => self.page.shot = step(self.page.shot, shots),
+            (_, Action::Down) if shots > 0 => {
+                self.zone = Zone::Below;
+                self.page.shot = self.page.shot.min(shots - 1);
+            }
+            _ => self.focus = step(self.focus, self.page_actions().len()),
+        }
+    }
+
+    /// Screenshot `at` (in `shots`) full screen, once it's come.
+    fn view(&mut self, at: usize) {
+        self.page.viewer = Some(at);
+        let Some(&(i, _)) = self.page.shots.get(at) else { return };
+        let Some(url) = self.page.details.as_ref().and_then(Option::as_ref).and_then(|d| d.full(i)) else { return };
+        if self.page.full.contains_key(&i) {
+            return;
+        }
+        // The two next to it stay: going back and forth is instant.
+        self.page.full.retain(|k, _| k.abs_diff(i) <= 1);
+        let (epoch, cache, catalog) = (self.epoch, self.cache.clone(), self.catalog.clone());
+        background(move || {
+            let Some(full) = details::picture(&cache, &*catalog, &url).and_then(|raw| covers::contained(&raw, FULL.0, FULL.1)) else { return };
+            later(move |s| {
+                if s.epoch == epoch {
+                    s.page.full.insert(i, Image::from_rgba8(full));
+                }
+            });
+        });
+    }
+
+    /// Back on a page: the viewer closes, if open. `false`: it wasn't.
+    pub(crate) fn page_back(&mut self) -> bool {
+        self.page.viewer.take().is_some()
     }
 
     pub(crate) fn page_choose(&mut self) {
+        if self.page.viewer.is_some() {
+            return;
+        }
+        if self.zone == Zone::Below {
+            self.view(self.page.shot);
+            return;
+        }
         let Screen::GameMenu { host, game, .. } = &self.screen else { return };
         let (host, game) = (host.clone(), game.clone());
         match self.page_actions().get(self.focus).map(|a| a.0) {
@@ -150,6 +218,15 @@ impl Stream {
             })
             .collect();
         ui.set_buttons(ModelRc::new(VecModel::from(buttons)));
+        let on_shots = self.zone == Zone::Below;
+        ui.set_focused_row(if on_shots { -1 } else { self.focus as i32 });
+        ui.set_focused_shot(if on_shots { self.page.shot as i32 } else { -1 });
+        let viewed = self.page.viewer.and_then(|at| self.page.shots.get(at)).map(|&(i, _)| i);
+        let full = viewed.and_then(|i| self.page.full.get(&i));
+        ui.set_viewer(self.page.viewer.is_some());
+        ui.set_has_full(full.is_some());
+        ui.set_full(full.cloned().unwrap_or_default());
+        ui.set_viewer_count(self.page.viewer.map(|at| format!("{} of {}", at + 1, self.page.shots.len())).unwrap_or_default().into());
         let running = self.playing();
         let status = if running == game.id {
             format!("Running on {pc}")
@@ -191,7 +268,7 @@ impl Stream {
         ui.set_has_cover(self.page.cover.is_some());
         ui.set_cover(self.page.cover.clone().unwrap_or_default());
         ui.set_trophies(ModelRc::new(VecModel::from(self.page.trophies.clone())));
-        ui.set_shots(ModelRc::new(VecModel::from(self.page.shots.clone())));
+        ui.set_shots(ModelRc::new(VecModel::from(self.page.shots.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>())));
     }
 
     /// The library's backdrop, for the focused game: made once its cover

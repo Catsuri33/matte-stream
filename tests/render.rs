@@ -289,7 +289,7 @@ fn the_running_game_resumes_or_quits_from_the_games() {
     let (_, log) = run("game-menu-back", &data, "ok ok back ok ok");
     assert!(log.contains("demo: start 2 at"), "{log}");
     // Quit the game: it quits on the PC, and the games come back.
-    let (_, log) = run("game-menu-quit", &data, "ok ok down ok");
+    let (_, log) = run("game-menu-quit", &data, "ok ok right ok");
     assert!(log.contains("demo: quit the game on GAMING-PC"), "{log}");
     assert!(log.contains(r#""text":"The game on GAMING-PC quit""#), "{log}");
     assert!(!log.contains(r#""type":"stream""#), "{log}");
@@ -401,4 +401,26 @@ fn a_game_quit_on_the_pc_ends_the_stream() {
     assert!(!log.contains("demo: quit"), "nothing more to quit: {log}");
     // Back on the games, on that one.
     assert_eq!(at(&p, FIRST_GAME), FOCUS);
+}
+
+#[test]
+fn a_pages_screenshots_are_focused_and_seen_full_screen() {
+    let data = paired("shots");
+    // Down from the button: the first screenshot, in its ring; the button
+    // isn't focused any more.
+    let (p, _) = run("shots", &data, "ok right right ok down right");
+    assert_eq!(pixel(&p, 444, 950), FOCUS, "the second's ring");
+    assert_ne!(at(&p, PAGE_ROW), FOCUS);
+    // OK: the first full screen (the demo's is 1920 x 1080: it fills the
+    // screen); Right goes to the second.
+    let (p, _) = run("shots-full", &data, "ok right right ok down ok right");
+    assert_ne!(pixel(&p, 960, 300), [0, 0, 0]);
+    assert_ne!(pixel(&p, 444, 950), FOCUS);
+    // Back closes it: the page, the one last seen focused; Up, the button
+    // again.
+    let (p, _) = run("shots-back", &data, "ok right right ok down ok right back");
+    assert_eq!(pixel(&p, 444, 950), FOCUS, "the second's ring");
+    let (p, log) = run("shots-up", &data, "ok right right ok down ok back up");
+    assert_eq!(at(&p, PAGE_ROW), FOCUS);
+    assert!(!log.contains(r#""type":"close""#), "{log}");
 }
