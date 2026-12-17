@@ -18,6 +18,7 @@ fn dir() -> PathBuf {
 fn render(name: &str, script: &str) -> (PathBuf, String) {
     let data = dir().join(format!("data-{name}"));
     let _ = std::fs::remove_dir_all(&data);
+    let _ = std::fs::remove_dir_all(format!("{}-cache", data.display()));
     run(name, &data, script)
 }
 
@@ -93,9 +94,59 @@ fn pairing_then_the_games() {
     let (p, log) = render("games", "ok text:192.168.1.20 ok pin down");
     assert!(log.contains(r#""text":"Paired with GAMING-PC""#), "{log}");
     assert!(hosts("games")[0]["server_cert"].is_string(), "the PC's certificate is kept");
-    // The second game has the focus.
+    // A grid: down goes to the second row's first game, whose focus ring is
+    // drawn left of it; the first's isn't.
+    assert_eq!(pixel(&p, 82, 700), FOCUS);
+    assert_ne!(pixel(&p, 82, 350), FOCUS);
+}
+
+#[test]
+fn the_grid_moves_sideways_and_shows_the_covers() {
+    let (p, _) = render("covers", "ok text:192.168.1.20 ok pin right");
+    // The second game's ring.
+    assert_eq!(pixel(&p, 335, 350), FOCUS);
+    assert_ne!(pixel(&p, 82, 350), FOCUS);
+    // The third game's cover (the demo's: dark red at the top), not a
+    // plain tile; and it is kept for next time.
+    let [r, g, b] = pixel(&p, 700, 230);
+    assert!(r > 100 && g < 60 && b < 60, "{:?}", [r, g, b]);
+    assert!(dir().join("data-covers-cache/covers/demo-GAMING-PC/3.png").is_file());
+    assert!(!dir().join("data-covers-cache/covers/demo-GAMING-PC/1.png").exists(), "the demo's Desktop has none");
+}
+
+#[test]
+fn controllers_move_the_focus_outside_a_game() {
+    // Down to the settings, A opens them, B comes back: the focus is on
+    // the settings' row again.
+    let (p, log) = render("pad", "pad:down pad:south pad:east");
     assert_eq!(pixel(&p, 200, 366), FOCUS);
     assert_ne!(pixel(&p, 200, 270), FOCUS);
+    assert!(!log.contains(r#""type":"close""#), "{log}");
+    // Back (View, Select) on the first screen leaves, as the remote's.
+    let (_, log) = render("pad-back", "pad:back");
+    assert!(log.contains(r#""type":"close""#), "{log}");
+}
+
+#[test]
+fn a_setting_chosen_is_kept() {
+    // Settings, Bit rate, its fourth option (15 Mb/s).
+    let (p, _) = render("settings", "down ok down down ok down down down ok");
+    let raw = std::fs::read(dir().join("data-settings/settings.json")).expect("settings.json");
+    let settings: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(settings["bitrate_kbps"], 15000);
+    assert_eq!(settings["resolution"], "1080p");
+    // Back on the settings, on Bit rate (the third row: rows without a
+    // description are lower).
+    assert_eq!(pixel(&p, 200, 420), FOCUS);
+    assert_ne!(pixel(&p, 200, 270), FOCUS);
+}
+
+#[test]
+fn a_pc_can_be_forgotten() {
+    // Right on the PC: its options; Forget is the second.
+    let (_, log) = render("forget", "ok text:192.168.1.20 right down ok");
+    assert!(log.contains(r#""text":"GAMING-PC forgotten""#), "{log}");
+    assert_eq!(hosts("forget"), serde_json::json!([]));
 }
 
 #[test]

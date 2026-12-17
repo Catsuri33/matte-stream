@@ -1,6 +1,6 @@
-//! What the app keeps in `/data`: the PCs it knows (`hosts.json`). The
-//! protocol keeps its own things beside it (`moonlight/`: the client's
-//! certificate and key).
+//! What the app keeps in `/data`: the PCs it knows (`hosts.json`), and the
+//! settings beside them (`crate::settings`). The protocol keeps its own
+//! things there too (`moonlight/`: the client's certificate and key).
 
 use crate::backend::Host;
 use std::path::Path;
@@ -21,12 +21,16 @@ pub fn load_hosts(dir: &Path) -> Vec<Host> {
     }
 }
 
-/// Written whole, then renamed over the old one: never half a file.
 pub fn save_hosts(dir: &Path, hosts: &[Host]) -> std::io::Result<()> {
+    write_json(dir, HOSTS, &hosts)
+}
+
+/// Written whole, then renamed over the old one: never half a file.
+pub fn write_json(dir: &Path, name: &str, value: &impl serde::Serialize) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{HOSTS}.new"));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(hosts)?)?;
-    std::fs::rename(tmp, dir.join(HOSTS))
+    let tmp = dir.join(format!("{name}.new"));
+    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
+    std::fs::rename(tmp, dir.join(name))
 }
 
 #[cfg(test)]

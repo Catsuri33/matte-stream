@@ -16,6 +16,11 @@ follow [Semantic Versioning](https://semver.org/).
 - PCs: found on the network (mDNS) or added by address, and kept. Pairing
   by PIN, after which the PC's certificate is pinned: only that PC is
   talked to over TLS. A paired PC's games, listed.
+- The screens: a PC's games as a grid of covers (kept in `/cache`), the
+  one running on the PC marked; a PC's options (Right on its row), to
+  forget it; the streaming settings (resolution, frame rate, bit rate,
+  codec), kept in `/data`. Controllers move the focus outside a game, as
+  the remote does.
 
 ### Fixed
 

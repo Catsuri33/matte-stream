@@ -47,12 +47,33 @@ impl StreamBackend for Demo {
     }
 
     fn games(&self, _host: &Host) -> Result<Vec<Game>, Error> {
-        let names = ["Desktop", "Steam Big Picture", "Hades II", "Forza Horizon 5", "Celeste", "Hollow Knight: Silksong"];
+        let names =
+            ["Desktop", "Steam Big Picture", "Hades II", "Forza Horizon 5", "Celeste", "Hollow Knight: Silksong", "Balatro", "Stardew Valley", "It Takes Two"];
         Ok(names.iter().enumerate().map(|(i, n)| Game { id: i as u32 + 1, name: (*n).into(), hdr: i == 3 }).collect())
     }
 
-    fn cover(&self, _host: &Host, _game: u32) -> Result<Vec<u8>, Error> {
-        Err(Error::Refused(404, "no cover in the demo".into()))
+    /// A gradient for the games, none for Desktop and Steam Big Picture:
+    /// the screenshots show both kinds of tile.
+    fn cover(&self, _host: &Host, game: u32) -> Result<Vec<u8>, Error> {
+        const COLOURS: [([u8; 3], [u8; 3]); 7] = [
+            ([122, 38, 28], [240, 150, 60]),
+            ([20, 60, 110], [80, 200, 230]),
+            ([40, 30, 90], [200, 120, 220]),
+            ([20, 70, 50], [150, 210, 120]),
+            ([90, 20, 40], [230, 90, 110]),
+            ([30, 80, 40], [230, 200, 90]),
+            ([60, 40, 20], [120, 180, 240]),
+        ];
+        let Some((top, bottom)) = (game as usize).checked_sub(3).and_then(|i| COLOURS.get(i)) else {
+            return Err(Error::Refused(404, "no cover".into()));
+        };
+        let picture = image::RgbImage::from_fn(300, 400, |_, y| {
+            let t = y as f32 / 399.0;
+            image::Rgb(std::array::from_fn(|c| (top[c] as f32 + (bottom[c] as f32 - top[c] as f32) * t) as u8))
+        });
+        let mut png = Vec::new();
+        picture.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| Error::Protocol(e.to_string()))?;
+        Ok(png)
     }
 
     fn forget(&self, _host: &Host) -> Result<(), Error> {

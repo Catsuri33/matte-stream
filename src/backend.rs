@@ -151,14 +151,10 @@ pub trait StreamBackend: Send + Sync {
     /// The games of a paired PC.
     fn games(&self, host: &Host) -> Result<Vec<Game>, Error>;
 
-    // The cover and Forget are for the next screens (the games as a grid,
-    // a PC's menu): implemented and tested already.
     /// A game's cover (PNG), from a paired PC.
-    #[allow(dead_code)]
     fn cover(&self, host: &Host, game: u32) -> Result<Vec<u8>, Error>;
 
     /// Tell the PC to forget this TV (best effort: the app forgets it
     /// anyway).
-    #[allow(dead_code)]
     fn forget(&self, host: &Host) -> Result<(), Error>;
 }

@@ -19,10 +19,11 @@ and on what Matte gives an app for games:
 | | |
 |---|---|
 | ![The PCs](docs/screenshots/pcs.png) | ![Pairing: the PIN to type on the PC](docs/screenshots/pin.png) |
-| ![A PC's games](docs/screenshots/games.png) | ![The start screen](docs/screenshots/start.png) |
+| ![A PC's games](docs/screenshots/games.png) | ![The streaming settings](docs/screenshots/settings.png) |
 
-> **Status: early.** It finds your PCs, pairs with them and lists their
-> games; playing them comes next. See the roadmap below.
+> **Status: early.** It finds your PCs, pairs with them, shows their
+> games and keeps how to stream them; playing them comes next. See the
+> roadmap below.
 
 ## Roadmap
 
@@ -30,8 +31,8 @@ and on what Matte gives an app for games:
 2. ~~moonlight-common-c, built into the app (`moonlight-sys`)~~
 3. ~~PCs: found on the network or added by address, paired with a PIN, their
    games listed~~
-4. The screens: PCs, games, settings (resolution, frame rate, bit rate,
-   codec)
+4. ~~The screens: PCs, games, settings (resolution, frame rate, bit rate,
+   codec), with the remote or a controller~~
 5. Playing: the picture, the sound, the controllers and their rumble, the
    menu over the game
 6. In Matte's App Store
