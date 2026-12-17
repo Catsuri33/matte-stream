@@ -12,6 +12,9 @@ pub struct ServerInfo {
     pub id: String,
     /// GameStream's protocol version, `7.1.431.-1` for Sunshine.
     pub app_version: String,
+    /// The GeForce Experience version it acts as (`3.23.0.74`): the
+    /// stream's protocol follows it.
+    pub gfe_version: String,
     pub https_port: u16,
     pub mac: Option<String>,
     /// `SUNSHINE_SERVER_FREE`, `…_BUSY`: whether a game is streamed.
@@ -58,6 +61,7 @@ pub fn parse_serverinfo(xml: &[u8]) -> Result<ServerInfo, Error> {
         name: Some(text("hostname")).filter(|n| !n.is_empty()).unwrap_or_else(|| "PC".into()),
         id,
         app_version: text("appversion"),
+        gfe_version: text("GfeVersion"),
         https_port: number("HttpsPort").and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0).unwrap_or(47984),
         // Sunshine hides it from an unpaired client with zeros.
         mac: (!mac.is_empty() && mac != "00:00:00:00:00:00").then_some(mac),
@@ -80,6 +84,58 @@ pub fn parse_applist(xml: &[u8]) -> Result<Vec<Game>, Error> {
         })
         .collect();
     Ok(games)
+}
+
+/// What starting or resuming a game needs from the TV: the size and rate
+/// of the picture (`/launch` only), the key and IV the controllers'
+/// input is encrypted with, and the controllers there are.
+pub struct LaunchParams {
+    pub game: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub key: [u8; 16],
+    pub iv: [u8; 16],
+    /// Bit n: controller n is there.
+    pub pads: u16,
+    /// Resume the game running (`/resume`) rather than start one.
+    pub resume: bool,
+}
+
+/// Stereo, as `surroundAudioInfo` says it: the channel mask over the count.
+const STEREO: u32 = (0x3 << 16) | 2;
+
+/// `/launch`'s or `/resume`'s query, after the client's own (see
+/// [`query`]). `protocol`: what moonlight-common-c adds
+/// (`moonlight_sys::launch_query`).
+pub fn launch_query(p: &LaunchParams, protocol: &str) -> String {
+    let key: String = p.key.iter().map(|b| format!("{b:02x}")).collect();
+    // The PC finds the IV from its first 4 bytes, big endian, signed.
+    let key_id = i32::from_be_bytes([p.iv[0], p.iv[1], p.iv[2], p.iv[3]]);
+    let common = format!("rikey={key}&rikeyid={key_id}&surroundAudioInfo={STEREO}");
+    if p.resume {
+        return format!("{common}{protocol}");
+    }
+    format!(
+        "appid={}&mode={}x{}x{}&additionalStates=1&sops=1&{common}&localAudioPlayMode=0&remoteControllersBitmap={pads}&gcmap={pads}&gcpersist=0{protocol}",
+        p.game,
+        p.width,
+        p.height,
+        p.fps,
+        pads = p.pads
+    )
+}
+
+/// `/launch`'s or `/resume`'s answer: the RTSP URL of the session, if the
+/// PC gives one (moonlight-common-c makes it up otherwise).
+pub fn parse_launch(xml: &[u8], resume: bool) -> Result<Option<String>, Error> {
+    let doc = root(xml)?;
+    let r = doc.root_element();
+    let flag = if resume { "resume" } else { "gamesession" };
+    if child(r, flag).is_some_and(|v| v == "0") {
+        return Err(Error::Refused(0, if resume { "it couldn't resume the game".into() } else { "it couldn't start the game".into() }));
+    }
+    Ok(child(r, "sessionUrl0").filter(|u| !u.is_empty()).map(String::from))
 }
 
 /// Every request's query: the client's id, a fresh request id, then
@@ -109,6 +165,7 @@ mod tests {
         assert_eq!(i.name, "GAMING-PC");
         assert_eq!(i.id, "A7C1E5D2-0F5B-4E2E-9C61-3B2D3C1F9E10");
         assert_eq!(i.app_version, "7.1.431.-1");
+        assert_eq!(i.gfe_version, "3.23.0.74");
         assert_eq!((i.https_port, i.current_game, i.paired, i.codecs), (47984, 881448767, true, 3843));
         assert_eq!(i.mac.as_deref(), Some("a8:a1:59:12:34:56"));
     }
@@ -139,6 +196,35 @@ mod tests {
             games,
             vec![Game { id: 881448767, name: "Desktop".into(), hdr: false }, Game { id: 1093255277, name: "Steam Big Picture".into(), hdr: true },]
         );
+    }
+
+    #[test]
+    fn launching_and_resuming() {
+        let mut p = LaunchParams {
+            game: 7,
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            key: [0xAB; 16],
+            iv: [0x80, 0, 0, 1, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9],
+            pads: 0b11,
+            resume: false,
+        };
+        let q = launch_query(&p, "&corever=1");
+        assert!(
+            q.starts_with(
+                "appid=7&mode=1920x1080x60&additionalStates=1&sops=1&rikey=abababababababababababababababab&rikeyid=-2147483647&surroundAudioInfo=196610&"
+            ),
+            "{q}"
+        );
+        assert!(q.ends_with("&remoteControllersBitmap=3&gcmap=3&gcpersist=0&corever=1"), "{q}");
+        p.resume = true;
+        assert_eq!(launch_query(&p, "&corever=1"), "rikey=abababababababababababababababab&rikeyid=-2147483647&surroundAudioInfo=196610&corever=1");
+        let ok = r#"<root status_code="200"><sessionUrl0>rtsp://192.168.1.20:48010</sessionUrl0><gamesession>1</gamesession></root>"#;
+        assert_eq!(parse_launch(ok.as_bytes(), false), Ok(Some("rtsp://192.168.1.20:48010".into())));
+        assert_eq!(parse_launch(br#"<root status_code="200"><resume>1</resume></root>"#, true), Ok(None));
+        assert!(matches!(parse_launch(br#"<root status_code="200"><gamesession>0</gamesession></root>"#, false), Err(Error::Refused(..))));
+        assert!(matches!(parse_launch(br#"<root status_code="503" status_message="busy"/>"#, false), Err(Error::Refused(503, _))));
     }
 
     #[test]

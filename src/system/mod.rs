@@ -17,6 +17,8 @@ mod script;
 
 pub use matte_sdk::{RequestText, TextLayout, Tone};
 
+use std::os::fd::BorrowedFd;
+
 use crate::platform;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -166,6 +168,8 @@ fn from_system(e: matte_sdk::Event) {
         }
         E::Text(t) => deliver(Event::Text(t)),
         E::Visible(v) => deliver(Event::Visible(v)),
+        // Suspended: off screen as far as a game goes.
+        E::Suspend => deliver(Event::Visible(false)),
         E::PadAdded { pad, name, player, rumble } => deliver(Event::PadAdded { pad, name, player, rumble }),
         E::PadRemoved(pad) => deliver(Event::PadRemoved(pad)),
         E::Pad { pad, buttons, axes } => deliver(Event::Pad { pad, buttons, axes }),
@@ -303,6 +307,60 @@ impl App {
             None => log_request("rumble", serde_json::json!({ "pad": pad, "strong": strong, "weak": weak, "duration_ms": duration_ms })),
         }
     }
+
+    /// Open a realtime stream (Matte decision 0066) on these pipes' read
+    /// ends, IVF pictures and WAV sound, and play it. Only while on screen.
+    pub fn open_stream(&self, video: BorrowedFd<'_>, audio: BorrowedFd<'_>) -> Result<(), String> {
+        use matte_sdk::{player, StreamOptions};
+        let Some(s) = self.inner.sdk else {
+            log_request("stream", serde_json::json!({ "video": "ivf", "audio": "wav", "realtime": true }));
+            return Ok(());
+        };
+        let options = StreamOptions { video_format: player::VideoFormat::Ivf, audio_format: player::AudioFormat::Wav, audio_offset_ms: 0, realtime: true };
+        s.open_stream_with(Some(video), Some(audio), &options).map_err(|e| format!("{e:?}"))?;
+        // It opens paused.
+        s.stream_play().map_err(|e| format!("{e:?}"))
+    }
+
+    /// End the stream: the player closes its read ends.
+    pub fn close_stream(&self) {
+        match self.inner.sdk {
+            Some(s) => logged("close stream", s.close_stream()),
+            None => log_request("close_stream", serde_json::json!({})),
+        }
+    }
+
+    /// What the player says of the app's stream, to `f` on another thread
+    /// for as long as the app runs. Headless: nothing.
+    pub fn on_player(&self, f: impl Fn(PlayerEvent) + Send + 'static) {
+        use matte_sdk::player;
+        let Some(s) = self.inner.sdk else { return };
+        let events = match s.player_events() {
+            Ok(e) => e,
+            Err(e) => {
+                log::warn!("stream: no player events: {e:?}");
+                return;
+            }
+        };
+        std::thread::spawn(move || {
+            for e in events.filter(|e| e.url == player::STREAM_URL) {
+                f(match e.kind {
+                    player::EventKind::Progress => PlayerEvent::Progress { latency_us: e.latency_us, dropped: e.dropped_frames },
+                    player::EventKind::Ended => PlayerEvent::Ended(e.error),
+                });
+            }
+        });
+    }
+}
+
+/// The player's news of the stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlayerEvent {
+    /// Every second: from a picture's bytes to the screen (median, µs),
+    /// and the pictures never shown since the start.
+    Progress { latency_us: Option<i64>, dropped: Option<i64> },
+    /// It stopped, and why if it failed.
+    Ended(Option<String>),
 }
 
 /// The log, on stderr: Matte keeps an app's stderr (`matte-appctl logs`).

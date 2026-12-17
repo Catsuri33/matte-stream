@@ -173,3 +173,76 @@ fn back_leaves_the_app() {
     let (_, log) = render("back", "back");
     assert!(log.contains(r#""type":"close""#), "{log}");
 }
+
+/// Pair with the demo's PC in `data`: once paired, it says it runs its
+/// second game (Steam Big Picture), as a PC left playing.
+fn paired(name: &str) -> PathBuf {
+    let data = dir().join(format!("data-{name}"));
+    let _ = std::fs::remove_dir_all(&data);
+    let _ = std::fs::remove_dir_all(format!("{}-cache", data.display()));
+    run(&format!("{name}-pair"), &data, "ok text:192.168.1.20 ok pin");
+    data
+}
+
+#[test]
+fn a_game_plays_in_a_realtime_stream_with_the_controllers() {
+    // Paired just now, the PC runs nothing: the third game starts.
+    let (p, log) = render("play", "pad-added:Xbox_Wireless_Controller ok text:192.168.1.20 ok pin right right ok pad:south");
+    assert!(log.contains(r#"{"audio":"wav","realtime":true,"type":"stream","video":"ivf"}"#), "{log}");
+    assert!(log.contains("demo: start 3 at 1080p · 60 fps, 20000 kb/s"), "{log}");
+    assert!(log.contains("demo: pad 0 arrived (Xbox Wireless Controller, rumble true), pads 0b1"), "{log}");
+    // A, then let go: to the PC, not to the app.
+    assert!(log.contains("demo: pad 0 buttons 0x1 "), "{log}");
+    // The app draws nothing: the player's picture shows (black here).
+    assert_eq!(pixel(&p, 960, 540), [0, 0, 0]);
+    assert_eq!(pixel(&p, 200, 270), [0, 0, 0]);
+}
+
+#[test]
+fn the_menu_over_the_game() {
+    let data = paired("menu-play");
+    // The game running on the PC: resumed. The four buttons open the menu,
+    // Resume first; the game hears nothing held meanwhile.
+    let (p, log) = run("menu-play", &data, "pad-added:DualSense ok right ok pad:menu");
+    assert!(log.contains("demo: start 2 at"), "{log}");
+    assert!(!log.contains("demo: pad 0 buttons 0x3"), "the combo isn't sent: {log}");
+    // Right of its label.
+    assert_eq!(pixel(&p, 900, 270), FOCUS);
+    // Back on the remote closes it.
+    let (p, _) = run("menu-closed", &data, "pad-added:DualSense ok right ok back back");
+    assert_eq!(pixel(&p, 900, 270), [0, 0, 0]);
+}
+
+#[test]
+fn disconnecting_keeps_the_game_on_the_pc() {
+    let data = paired("disconnect");
+    let (p, log) = run("disconnect", &data, "ok right ok back down ok");
+    assert!(log.contains(r#""type":"close_stream""#) && log.contains("demo: stopped"), "{log}");
+    assert!(!log.contains("demo: quit"), "{log}");
+    // Back on the games, on the one played (the second).
+    assert_eq!(pixel(&p, 335, 350), FOCUS);
+}
+
+#[test]
+fn quitting_from_the_menu_quits_the_game() {
+    let data = paired("quit");
+    let (_, log) = run("quit", &data, "ok right ok back down down ok");
+    assert!(log.contains("demo: stopped") && log.contains("demo: quit the game on GAMING-PC"), "{log}");
+}
+
+#[test]
+fn another_game_running_is_said() {
+    let data = paired("other");
+    let (_, log) = run("other", &data, "ok right right ok");
+    assert!(log.contains("Another game is running on GAMING-PC"), "{log}");
+    assert!(!log.contains(r#""type":"stream""#), "{log}");
+}
+
+#[test]
+fn a_pcs_running_game_can_be_quit_from_its_options() {
+    let data = paired("quit-from-options");
+    // Its options: Games, Quit the game it's running, Forget.
+    let (_, log) = run("quit-from-options", &data, "right down ok");
+    assert!(log.contains("demo: quit the game on GAMING-PC"), "{log}");
+    assert!(log.contains(r#""text":"The game on GAMING-PC quit""#), "{log}");
+}

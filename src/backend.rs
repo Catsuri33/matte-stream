@@ -4,6 +4,7 @@
 //!
 //! Every call blocks (network): the app makes them off the UI thread.
 
+use crate::settings::StreamConfig;
 use serde::{Deserialize, Serialize};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,6 +76,8 @@ pub enum Error {
     WrongPin,
     /// The PC is pairing with another device.
     Busy,
+    /// Another game is running on the PC: it must be quit first.
+    OtherGame,
     /// The user stopped it.
     Cancelled,
 }
@@ -89,6 +92,7 @@ impl std::fmt::Display for Error {
             Error::Refused(code, msg) => write!(f, "it refused: {msg} (error {code})"),
             Error::WrongPin => write!(f, "the PIN typed on the PC was wrong"),
             Error::Busy => write!(f, "it is pairing with another device"),
+            Error::OtherGame => write!(f, "another game is running on it"),
             Error::Cancelled => write!(f, "cancelled"),
         }
     }
@@ -157,4 +161,48 @@ pub trait StreamBackend: Send + Sync {
     /// Tell the PC to forget this TV (best effort: the app forgets it
     /// anyway).
     fn forget(&self, host: &Host) -> Result<(), Error>;
+
+    /// Start `game` (or go back to it, if the PC is playing it) and stream
+    /// it into `sinks`, as `config` says. Blocks until the picture is about
+    /// to come; then `events` hears from the session.
+    fn start(&self, host: &Host, game: u32, config: &StreamConfig, sinks: Sinks, events: Sender<SessionEvent>) -> Result<Box<dyn Session>, Error>;
+
+    /// Quit the game the PC is playing.
+    fn quit(&self, host: &Host) -> Result<(), Error>;
+}
+
+/// Where a session writes what the PC sends: the write ends of the
+/// player's pipes (a realtime stream, Matte decision 0066).
+pub struct Sinks {
+    /// IVF: each picture as soon as it is whole.
+    pub video: std::fs::File,
+    /// WAV, PCM S16LE.
+    pub audio: std::fs::File,
+}
+
+/// What a session says, from its own threads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// Connected: the picture comes.
+    Started,
+    /// Rumble controller `pad` (0 for player 1): the strong (low
+    /// frequency) and weak motors, until told otherwise.
+    Rumble { pad: u16, strong: u16, weak: u16 },
+    /// The network can't keep up (`true`), or it can again.
+    Poor(bool),
+    /// Over: `None` if the game ended on the PC, or why it stopped.
+    Ended(Option<String>),
+}
+
+/// A game being played. Controllers are numbered from 0 (player 1), and
+/// `pads` has bit n set for each one there.
+pub trait Session: Send {
+    /// A controller came: the PC makes one of the same kind for the game.
+    fn pad_arrived(&self, n: u8, pads: u16, name: &str, rumble: bool);
+
+    /// A controller's state, Matte's way (`matte_sdk::buttons`, `axes`).
+    fn send_pad(&self, n: u8, pads: u16, buttons: u32, axes: &[i16; 6]);
+
+    /// End the stream; the game goes on on the PC. Blocks a moment.
+    fn stop(self: Box<Self>);
 }

@@ -20,8 +20,6 @@ pub enum Resolution {
 impl Resolution {
     pub const ALL: [Resolution; 4] = [Resolution::P720, Resolution::P1080, Resolution::P1440, Resolution::P2160];
 
-    // The stream asks for it (next: playing).
-    #[allow(dead_code)]
     pub fn size(self) -> (u32, u32) {
         match self {
             Resolution::P720 => (1280, 720),

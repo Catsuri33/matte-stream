@@ -5,7 +5,8 @@
 //! - pairing needs the script's `pin` step: the user typing the PIN on
 //!   the PC (until then the PIN screen stays).
 
-use crate::backend::{Cancel, Discovery, Error, Game, Host, Status, StreamBackend};
+use crate::backend::{Cancel, Discovery, Error, Game, Host, Session, SessionEvent, Sinks, Status, StreamBackend};
+use crate::settings::StreamConfig;
 use std::sync::mpsc::Sender;
 
 pub struct Demo;
@@ -78,5 +79,41 @@ impl StreamBackend for Demo {
 
     fn forget(&self, _host: &Host) -> Result<(), Error> {
         Ok(())
+    }
+
+    /// Started at once, nothing written: the pipes are dropped (a headless
+    /// run has no player). What the controllers send is logged.
+    fn start(&self, host: &Host, game: u32, config: &StreamConfig, _sinks: Sinks, events: Sender<SessionEvent>) -> Result<Box<dyn Session>, Error> {
+        let playing = match host.status {
+            Status::Online { current_game, .. } => current_game,
+            _ => 0,
+        };
+        if playing != 0 && playing != game {
+            return Err(Error::OtherGame);
+        }
+        log::info!("demo: start {game} at {}, {} kb/s", config.summary(), config.bitrate());
+        let _ = events.send(SessionEvent::Started);
+        Ok(Box::new(DemoSession))
+    }
+
+    fn quit(&self, host: &Host) -> Result<(), Error> {
+        log::info!("demo: quit the game on {}", host.name);
+        Ok(())
+    }
+}
+
+struct DemoSession;
+
+impl Session for DemoSession {
+    fn pad_arrived(&self, n: u8, pads: u16, name: &str, rumble: bool) {
+        log::info!("demo: pad {n} arrived ({name}, rumble {rumble}), pads {pads:#b}");
+    }
+
+    fn send_pad(&self, n: u8, pads: u16, buttons: u32, axes: &[i16; 6]) {
+        log::info!("demo: pad {n} buttons {buttons:#x} axes {axes:?}, pads {pads:#b}");
+    }
+
+    fn stop(self: Box<Self>) {
+        log::info!("demo: stopped");
     }
 }

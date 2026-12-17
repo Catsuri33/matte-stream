@@ -30,6 +30,8 @@ struct State {
     never_type_the_pin: bool,
     /// Every path asked, in order (`/pair:phrase` for pairing steps).
     log: Vec<String>,
+    /// Where `/launch` and `/resume` send the client for the stream.
+    rtsp_url: String,
 }
 
 pub struct FakePc {
@@ -95,6 +97,11 @@ impl FakePc {
         self.state.lock().unwrap().never_type_the_pin = true;
     }
 
+    /// Where `/launch` and `/resume` send the stream.
+    pub fn stream_to(&self, url: &str) {
+        self.state.lock().unwrap().rtsp_url = url.into();
+    }
+
     /// `tls`: the client's certificate, over TLS.
     fn serve<S: std::io::Read + Write>(&self, mut s: S, tls: Option<Option<X509>>) {
         let mut line = String::new();
@@ -119,6 +126,13 @@ impl FakePc {
             None if path == "/pair" => {
                 format!("/pair:{}", ["clientchallenge", "serverchallengeresp", "clientpairingsecret"].iter().find(|k| q.contains_key(*k)).unwrap_or(&"?"))
             }
+            None if path == "/launch" || path == "/resume" => {
+                // The controllers' key, as moonlight-common-c needs it.
+                assert!(q.get("rikey").is_some_and(|k| k.len() == 32 && k.bytes().all(|b| b.is_ascii_hexdigit())), "{target}");
+                assert!(q.get("rikeyid").is_some_and(|k| k.parse::<i32>().is_ok()), "{target}");
+                assert!(q.contains_key("corever"), "the library's own parameters: {target}");
+                format!("{path}:{}", q.get("appid").unwrap_or(&"-"))
+            }
             None => path.to_string(),
         };
         self.state.lock().unwrap().log.push(format!("{}{entry}", if tls.is_some() { "tls " } else { "" }));
@@ -128,7 +142,7 @@ impl FakePc {
                 let trusted = self.state.lock().unwrap().trusted.clone();
                 let known = matches!((&peer, &trusted), (Some(p), Some(t)) if p.to_der().unwrap() == t.to_der().unwrap());
                 if known {
-                    self.secure(path)
+                    self.secure(path, &q)
                 } else {
                     (401, root(401, "<!-- not paired -->"))
                 }
@@ -151,8 +165,12 @@ impl FakePc {
         }
     }
 
-    fn secure(&self, path: &str) -> (u32, Vec<u8>) {
+    fn secure(&self, path: &str, q: &HashMap<&str, &str>) -> (u32, Vec<u8>) {
+        let rtsp = self.state.lock().unwrap().rtsp_url.clone();
         match path {
+            "/launch" => (200, root(200, &format!("<sessionUrl0>{rtsp}</sessionUrl0><gamesession>{}</gamesession>", u8::from(q.contains_key("mode"))))),
+            "/resume" => (200, root(200, &format!("<sessionUrl0>{rtsp}</sessionUrl0><resume>1</resume>"))),
+            "/cancel" => (200, root(200, "<cancel>1</cancel>")),
             "/serverinfo" => (200, self.serverinfo(true)),
             "/pair" => (200, root(200, "<paired>1</paired>")),
             "/applist" => (200, root(200, "<App><AppTitle>Desktop</AppTitle><ID>881448767</ID><IsHdrSupported>0</IsHdrSupported></App><App><AppTitle>Steam Big Picture</AppTitle><ID>1093255277</ID><IsHdrSupported>1</IsHdrSupported></App>")),
@@ -166,7 +184,7 @@ impl FakePc {
         root(
             200,
             &format!(
-                "<hostname>FAKE-PC</hostname><appversion>7.1.431.-1</appversion><uniqueid>{PC_ID}</uniqueid><HttpsPort>{}</HttpsPort><mac>{mac}</mac><PairStatus>{}</PairStatus><currentgame>{}</currentgame><state>SUNSHINE_SERVER_FREE</state>",
+                "<hostname>FAKE-PC</hostname><appversion>7.1.431.-1</appversion><GfeVersion>3.23.0.74</GfeVersion><ServerCodecModeSupport>3843</ServerCodecModeSupport><uniqueid>{PC_ID}</uniqueid><HttpsPort>{}</HttpsPort><mac>{mac}</mac><PairStatus>{}</PairStatus><currentgame>{}</currentgame><state>SUNSHINE_SERVER_FREE</state>",
                 self.https_port,
                 u8::from(paired),
                 if paired { 881448767 } else { 0 }
@@ -363,6 +381,33 @@ mod tests {
         assert_eq!(moved.address, format!("localhost:{}", pc.http_port));
         assert_eq!(moved.server_cert, paired.server_cert);
         assert_eq!(moved.status, Status::Online { paired: true, current_game: 881448767 });
+    }
+
+    #[test]
+    fn starting_a_game_resumes_it_then_connects() {
+        use std::os::fd::OwnedFd;
+        let pc = FakePc::start("4821");
+        let ml = client();
+        let host = ml.pair(&ml.probe(&pc.address(), &[]).unwrap(), "4821", &Cancel::default()).unwrap();
+        // Nothing listens there: the connection fails at its RTSP stage.
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        pc.stream_to(&format!("rtsp://127.0.0.1:{closed}"));
+        let sinks = || {
+            let (_, video) = std::io::pipe().unwrap();
+            let (_, audio) = std::io::pipe().unwrap();
+            Sinks { video: std::fs::File::from(OwnedFd::from(video)), audio: std::fs::File::from(OwnedFd::from(audio)) }
+        };
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let config = StreamConfig::default();
+        // The PC runs Desktop: another game is refused before asking it.
+        assert_eq!(ml.start(&host, 1093255277, &config, sinks(), tx.clone()).err(), Some(Error::OtherGame));
+        assert!(!pc.log().iter().any(|l| l.contains("/launch")));
+        // Desktop is resumed, then the stream can't connect.
+        let err = ml.start(&host, 881448767, &config, sinks(), tx).err().expect("nothing to stream from");
+        assert!(matches!(err, Error::Network(ref why) if why.contains("RTSP")), "{err:?}");
+        assert!(pc.log().contains(&"tls /resume:-".to_string()), "{:?}", pc.log());
+        ml.quit(&host).unwrap();
+        assert_eq!(pc.log().last().map(String::as_str), Some("tls /cancel"));
     }
 
     #[test]

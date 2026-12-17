@@ -20,9 +20,10 @@ and on what Matte gives an app for games:
 |---|---|
 | ![The PCs](docs/screenshots/pcs.png) | ![Pairing: the PIN to type on the PC](docs/screenshots/pin.png) |
 | ![A PC's games](docs/screenshots/games.png) | ![The streaming settings](docs/screenshots/settings.png) |
+| ![The menu over a game: Resume, Disconnect, Quit the game](docs/screenshots/menu.png) | |
 
-> **Status: early.** It finds your PCs, pairs with them, shows their
-> games and keeps how to stream them; playing them comes next. See the
+> **Status: early.** It finds your PCs, pairs with them and plays their
+> games, with your controllers. Not yet in Matte's App Store: see the
 > roadmap below.
 
 ## Roadmap
@@ -33,16 +34,16 @@ and on what Matte gives an app for games:
    games listed~~
 4. ~~The screens: PCs, games, settings (resolution, frame rate, bit rate,
    codec), with the remote or a controller~~
-5. Playing: the picture, the sound, the controllers and their rumble, the
-   menu over the game
+5. ~~Playing: the picture, the sound, the controllers and their rumble, the
+   menu over the game~~
 6. In Matte's App Store
 
 ## Build it
 
 You need Rust (stable, at least the `rust-version` in `Cargo.toml`), a C
 compiler, perl and make (OpenSSL is built from source into the app), and
-zstd. Clone with the submodules: moonlight-common-c and expat are built
-from them. Matte's crates are fetched from Git at the commit `Cargo.toml`
+zstd. Clone with the submodules: moonlight-common-c, expat and libopus
+are built from them. Matte's crates are fetched from Git at the commit `Cargo.toml`
 pins.
 
 ```sh

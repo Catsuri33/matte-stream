@@ -1,14 +1,17 @@
 //! The Moonlight protocol, as Sunshine (and GeForce Experience) speak it:
 //! nvhttp for finding, pairing with and asking PCs, moonlight-common-c for
-//! pairing's cryptography and, later, the stream.
+//! pairing's cryptography and the stream (`session`).
 
 mod discover;
 #[cfg(test)]
 mod fake;
 pub mod http;
+mod input;
 pub mod nvhttp;
+mod session;
 
-use crate::backend::{Cancel, Discovery, Error, Game, Host, Status, StreamBackend};
+use crate::backend::{Cancel, Discovery, Error, Game, Host, Session, SessionEvent, Sinks, Status, StreamBackend};
+use crate::settings::{Codec, StreamConfig};
 use moonlight_sys::{ClientKeyPair, Pairing, PairingError, PairingStep};
 use openssl::pkey::{PKey, Private};
 use openssl::x509::X509;
@@ -22,6 +25,8 @@ pub const HTTPS_PORT: u16 = 47984;
 /// The PC shows it in its list of paired devices.
 const DEVICE_NAME: &str = "Matte";
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Starting a game: the PC may have to start it first.
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The client's identity: its certificate and key, which a PC learns when
 /// pairing and checks on every request after, and its id.
@@ -111,11 +116,15 @@ impl Moonlight {
 
     /// A request over TLS to a paired PC.
     fn https(&self, host: &Host, path: &str, extra: &str) -> Result<Vec<u8>, Error> {
+        self.https_within(host, path, extra, TIMEOUT)
+    }
+
+    fn https_within(&self, host: &Host, path: &str, extra: &str, timeout: Duration) -> Result<Vec<u8>, Error> {
         let pem = host.server_cert.as_deref().ok_or_else(|| Error::Protocol("not paired".into()))?;
         let server = X509::from_pem(pem.as_bytes()).map_err(|e| Error::Tls(e.to_string()))?;
         let (name, _) = split_address(&host.address)?;
         let tls = http::Tls { cert: &self.id.cert, key: &self.id.key, server: &server };
-        http::get(&name, host.https_port.unwrap_or(HTTPS_PORT), path, &self.query(extra), Some(tls), Some(TIMEOUT), &Cancel::default())
+        http::get(&name, host.https_port.unwrap_or(HTTPS_PORT), path, &self.query(extra), Some(tls), Some(timeout), &Cancel::default())
     }
 }
 
@@ -238,6 +247,51 @@ impl StreamBackend for Moonlight {
     fn forget(&self, host: &Host) -> Result<(), Error> {
         let (name, port) = split_address(&host.address)?;
         http::get(&name, port, "/unpair", &self.query(""), None, Some(TIMEOUT), &Cancel::default()).map(|_| ())
+    }
+
+    fn start(&self, host: &Host, game: u32, config: &StreamConfig, sinks: Sinks, events: Sender<SessionEvent>) -> Result<Box<dyn Session>, Error> {
+        let info = nvhttp::parse_serverinfo(&self.https(host, "/serverinfo", "")?)?;
+        if !info.paired {
+            return Err(Error::Tls("it doesn't know this TV any more: pair again".into()));
+        }
+        let resume = info.current_game == game;
+        if info.current_game != 0 && !resume {
+            return Err(Error::OtherGame);
+        }
+        let (mut key, mut iv) = ([0u8; 16], [0u8; 16]);
+        openssl::rand::rand_bytes(&mut key).and_then(|_| openssl::rand::rand_bytes(&mut iv)).map_err(|e| Error::Protocol(e.to_string()))?;
+        let (width, height) = config.resolution.size();
+        let params = nvhttp::LaunchParams { game, width, height, fps: config.fps, key, iv, pads: 0, resume };
+        let path = if resume { "/resume" } else { "/launch" };
+        log::info!("stream: {path} {game} on {}: {}", host.name, config.summary());
+        let body = self.https_within(host, path, &nvhttp::launch_query(&params, moonlight_sys::launch_query()), LAUNCH_TIMEOUT)?;
+        let rtsp_url = nvhttp::parse_launch(&body, resume)?;
+        let (address, _) = split_address(&host.address)?;
+        let server = session::Server {
+            address,
+            app_version: info.app_version,
+            gfe_version: info.gfe_version,
+            rtsp_url,
+            // A PC that doesn't say (an old GeForce Experience) encodes H.264.
+            codecs: if info.codecs == 0 { moonlight_sys::ffi::SCM_H264 } else { info.codecs },
+        };
+        let stream = session::Stream { width, height, fps: config.fps, bitrate_kbps: config.bitrate(), formats: video_formats(config.codec), key, iv };
+        Ok(Box::new(session::start(server, stream, sinks, events)?))
+    }
+
+    fn quit(&self, host: &Host) -> Result<(), Error> {
+        self.https_within(host, "/cancel", "", LAUNCH_TIMEOUT).map(|_| ())
+    }
+}
+
+/// The formats this TV takes for the codec chosen: that one and the ones
+/// before it, so a PC without it streams the next best (the library picks).
+fn video_formats(codec: Codec) -> u32 {
+    use moonlight_sys::ffi;
+    match codec {
+        Codec::H264 => ffi::VIDEO_FORMAT_H264,
+        Codec::Hevc => ffi::VIDEO_FORMAT_H264 | ffi::VIDEO_FORMAT_H265,
+        Codec::Av1 => ffi::VIDEO_FORMAT_H264 | ffi::VIDEO_FORMAT_H265 | ffi::VIDEO_FORMAT_AV1_MAIN8,
     }
 }
 
