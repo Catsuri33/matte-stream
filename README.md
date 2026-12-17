@@ -24,7 +24,7 @@ and on what Matte gives an app for games:
 | | |
 |---|---|
 | ![The PCs, as profiles](docs/screenshots/pcs.png) | ![A PC's games: the library, searched and sorted](docs/screenshots/games.png) |
-| ![Searching the games](docs/screenshots/search.png) | ![Another game while one runs: quit it, then play](docs/screenshots/game.png) |
+| ![Searching the games](docs/screenshots/search.png) | ![A game's page: what it is, its achievements, its screenshots](docs/screenshots/game.png) |
 | ![Pairing: the PIN to type on the PC](docs/screenshots/pin.png) | ![The settings](docs/screenshots/settings.png) |
 | ![The menu over a game: Resume, Disconnect, Quit the game](docs/screenshots/menu.png) | |
 
@@ -44,6 +44,10 @@ its own storage, and the controllers, keyboard and mouse while it is on
 screen (the keyboard and mouse only in a game) (Settings > Apps
 shows it under *Sandboxed apps*). Its releases are signed; the box checks
 the signature at every install and every launch.
+
+A game's page asks for its details by the game's name, with no account,
+on the Steam Store, then GOG, then Wikipedia: only the names of the games
+you open leave the TV, and what comes back is kept a month.
 
 On the PC: install [Sunshine](https://github.com/LizardByte/Sunshine) and
 add your games in its web page, under *Applications*. On Linux,

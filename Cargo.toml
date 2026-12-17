@@ -42,8 +42,13 @@ log = "0.4"
 # are compiled in), so a link-time dependency would keep the app from
 # starting.
 fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
-# Headless runs write their screenshots with it.
-image = { version = "0.25", default-features = false, features = ["png"] }
+# Headless runs write their screenshots with it; the games' pages read the
+# stores' pictures (JPEG) with it.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# The authorities the stores' certificates are checked against (the
+# container has none of its own), as Encore does.
+webpki-root-certs = "1"
+
 
 [build-dependencies]
 matte-app-build = { git = "https://github.com/Catsuri33/tvos", rev = "8504016f5ee0ca8d336866260a7647178ea9e7bd" }

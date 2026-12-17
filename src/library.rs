@@ -69,6 +69,11 @@ impl Library {
         self.played.entry(host.to_string()).or_default().insert(game, at);
     }
 
+    /// When `game` was last played on `host`.
+    pub fn last_played(&self, host: &str, game: u32) -> Option<u64> {
+        self.played.get(host)?.get(&game).copied()
+    }
+
     /// A PC forgotten: what was played from it goes too.
     pub fn forget(&mut self, host: &str) {
         self.played.remove(host);

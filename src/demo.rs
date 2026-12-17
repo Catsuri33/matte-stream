@@ -129,3 +129,47 @@ impl Session for DemoSession {
         log::info!("demo: stopped");
     }
 }
+
+/// Made-up details for headless runs: Hades II has a full page (as a Steam
+/// game), Celeste a short one, the others none.
+pub struct DemoCatalog;
+
+impl crate::details::Catalog for DemoCatalog {
+    fn details(&self, name: &str) -> Option<crate::details::Details> {
+        use crate::details::{Details, Trophy};
+        match name {
+            "Hades II" => Some(Details {
+                source: "the Steam Store".into(),
+                description: "Battle beyond the Underworld using dark sorcery to take on the Titan of Time in this bewitching sequel to the award-winning rogue-like dungeon crawler.".into(),
+                developer: "Supergiant Games".into(),
+                publisher: "Supergiant Games".into(),
+                released: "25 Sep, 2025".into(),
+                genres: vec!["Action".into(), "Indie".into(), "RPG".into()],
+                achievements: 49,
+                trophies: (0..crate::details::TROPHIES).map(|i| Trophy { name: format!("Trophy {i}"), icon: format!("demo:trophy:{i}") }).collect(),
+                hero: Some("demo:hero".into()),
+                shots: (0..crate::details::SHOTS).map(|i| format!("demo:shot:{i}")).collect(),
+            }),
+            "Celeste" => Some(Details { source: "Wikipedia".into(), description: "Celeste is a 2018 platform video game.".into(), ..Default::default() }),
+            _ => None,
+        }
+    }
+
+    /// Gradients, the size the stores give.
+    fn picture(&self, url: &str) -> Option<Vec<u8>> {
+        let n: u8 = url.rsplit(':').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let (w, h, top, bottom) = match url {
+            "demo:hero" => (1920, 620, [60u8, 20, 30], [200u8, 90, 40]),
+            u if u.starts_with("demo:trophy:") => (64, 64, [200, 160 - n * 15, 40], [90, 50, 20 + n * 20]),
+            u if u.starts_with("demo:shot:") => (600, 338, [30, 40 + n * 40, 90], [180, 100, 60 + n * 30]),
+            _ => return None,
+        };
+        let picture = image::RgbImage::from_fn(w, h, |x, y| {
+            let t = (x + y) as f32 / (w + h) as f32;
+            image::Rgb(std::array::from_fn(|c| (top[c] as f32 + (bottom[c] as f32 - top[c] as f32) * t) as u8))
+        });
+        let mut png = Vec::new();
+        picture.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+        Some(png)
+    }
+}

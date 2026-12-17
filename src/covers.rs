@@ -54,6 +54,29 @@ pub fn load(cache: &Path, backend: &dyn StreamBackend, host: &Host, game: u32) -
     Some(SharedPixelBuffer::clone_from_slice(fitted.as_raw(), WIDTH, HEIGHT))
 }
 
+/// The cover as the PC gave it (bigger than a tile), once it's been asked.
+pub fn original(cache: &Path, host: &str, game: u32) -> Option<Vec<u8>> {
+    std::fs::read(path(cache, host, game)).ok()
+}
+
+/// A picture cut to fill `width` x `height` exactly: the UI shows it at
+/// its own size (scaled by the software renderer, it would be blocky).
+pub fn fitted(raw: &[u8], width: u32, height: u32) -> Option<Cover> {
+    let picture = image::load_from_memory(raw).map_err(|e| log::info!("stream: a picture: {e}")).ok()?;
+    let fitted = picture.resize_to_fill(width, height, image::imageops::FilterType::CatmullRom).into_rgba8();
+    Some(SharedPixelBuffer::clone_from_slice(fitted.as_raw(), width, height))
+}
+
+/// A picture as a backdrop of `width` x `height`: cut to it, blurred (at a
+/// tenth of the size, then enlarged smoothly: soft, never blocky).
+pub fn blurred(raw: &[u8], width: u32, height: u32) -> Option<Cover> {
+    let picture = image::load_from_memory(raw).map_err(|e| log::info!("stream: a picture: {e}")).ok()?;
+    let small = picture.resize_to_fill(width / 10, height / 10, image::imageops::FilterType::Triangle).into_rgba8();
+    let soft = image::imageops::blur(&small, 2.5);
+    let big = image::imageops::resize(&soft, width, height, image::imageops::FilterType::Triangle);
+    Some(SharedPixelBuffer::clone_from_slice(big.as_raw(), width, height))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

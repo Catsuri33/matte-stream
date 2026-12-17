@@ -43,8 +43,13 @@ follow [Semantic Versioning](https://semver.org/).
   profiles, a card each in its own colour, with Manage PCs under them for
   their options. A PC's games are a library: a bar with a search field,
   the sort (recently played, A to Z, as on the PC) and the PC, the focused
-  game's cover behind the grid, and a page for the game the PC runs. The
+  game's cover behind the grid (blurred, at the screen's size). The
   settings open from a gear at the top right.
+- A page for each game, as in a game library: a wide picture, Play (or
+  Resume and Quit the game, or quitting the one the PC runs first), what
+  the game is about, its achievements, who made it, screenshots. Found by
+  the game's name, with no account, on the Steam Store, then GOG, then
+  Wikipedia (games of other stores, and apps), and kept in `/cache`.
 - `matte-repo.toml`: this repository as a Matte app repository (App Store
   > Repositories > Add, `Catsuri33/matte-stream`), with the key releases
   are signed with.
