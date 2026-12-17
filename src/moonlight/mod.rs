@@ -8,8 +8,10 @@ mod fake;
 pub mod http;
 mod input;
 mod keyboard;
+mod meter;
 pub mod nvhttp;
 mod session;
+mod wake;
 
 use crate::backend::{Cancel, Discovery, Error, Game, Host, Session, SessionEvent, Sinks, Status, StreamBackend};
 use crate::settings::{Codec, StreamConfig};
@@ -117,15 +119,15 @@ impl Moonlight {
 
     /// A request over TLS to a paired PC.
     fn https(&self, host: &Host, path: &str, extra: &str) -> Result<Vec<u8>, Error> {
-        self.https_within(host, path, extra, TIMEOUT)
+        self.https_within(host, path, extra, TIMEOUT, &Cancel::default())
     }
 
-    fn https_within(&self, host: &Host, path: &str, extra: &str, timeout: Duration) -> Result<Vec<u8>, Error> {
+    fn https_within(&self, host: &Host, path: &str, extra: &str, timeout: Duration, cancel: &Cancel) -> Result<Vec<u8>, Error> {
         let pem = host.server_cert.as_deref().ok_or_else(|| Error::Protocol("not paired".into()))?;
         let server = X509::from_pem(pem.as_bytes()).map_err(|e| Error::Tls(e.to_string()))?;
         let (name, _) = split_address(&host.address)?;
         let tls = http::Tls { cert: &self.id.cert, key: &self.id.key, server: &server };
-        http::get(&name, host.https_port.unwrap_or(HTTPS_PORT), path, &self.query(extra), Some(tls), Some(timeout), &Cancel::default())
+        http::get(&name, host.https_port.unwrap_or(HTTPS_PORT), path, &self.query(extra), Some(tls), Some(timeout), cancel)
     }
 }
 
@@ -250,8 +252,16 @@ impl StreamBackend for Moonlight {
         http::get(&name, port, "/unpair", &self.query(""), None, Some(TIMEOUT), &Cancel::default()).map(|_| ())
     }
 
-    fn start(&self, host: &Host, game: u32, config: &StreamConfig, sinks: Sinks, events: Sender<SessionEvent>) -> Result<Box<dyn Session>, Error> {
-        let info = nvhttp::parse_serverinfo(&self.https(host, "/serverinfo", "")?)?;
+    fn start(
+        &self,
+        host: &Host,
+        game: u32,
+        config: &StreamConfig,
+        sinks: Sinks,
+        events: Sender<SessionEvent>,
+        cancel: &Cancel,
+    ) -> Result<Box<dyn Session>, Error> {
+        let info = nvhttp::parse_serverinfo(&self.https_within(host, "/serverinfo", "", TIMEOUT, cancel)?)?;
         if !info.paired {
             return Err(Error::Tls("it doesn't know this TV any more: pair again".into()));
         }
@@ -265,7 +275,7 @@ impl StreamBackend for Moonlight {
         let params = nvhttp::LaunchParams { game, width, height, fps: config.fps, key, iv, pads: 0, resume };
         let path = if resume { "/resume" } else { "/launch" };
         log::info!("stream: {path} {game} on {}: {}", host.name, config.summary());
-        let body = self.https_within(host, path, &nvhttp::launch_query(&params, moonlight_sys::launch_query()), LAUNCH_TIMEOUT)?;
+        let body = self.https_within(host, path, &nvhttp::launch_query(&params, moonlight_sys::launch_query()), LAUNCH_TIMEOUT, cancel)?;
         let rtsp_url = nvhttp::parse_launch(&body, resume)?;
         let (address, _) = split_address(&host.address)?;
         let server = session::Server {
@@ -277,11 +287,17 @@ impl StreamBackend for Moonlight {
             codecs: if info.codecs == 0 { moonlight_sys::ffi::SCM_H264 } else { info.codecs },
         };
         let stream = session::Stream { width, height, fps: config.fps, bitrate_kbps: config.bitrate(), formats: video_formats(config.codec), key, iv };
-        Ok(Box::new(session::start(server, stream, sinks, events)?))
+        Ok(Box::new(session::start(server, stream, sinks, events, cancel)?))
     }
 
     fn quit(&self, host: &Host) -> Result<(), Error> {
-        self.https_within(host, "/cancel", "", LAUNCH_TIMEOUT).map(|_| ())
+        self.https_within(host, "/cancel", "", LAUNCH_TIMEOUT, &Cancel::default()).map(|_| ())
+    }
+
+    fn wake(&self, host: &Host) -> Result<(), Error> {
+        let mac = host.mac.as_deref().ok_or_else(|| Error::Protocol("it never said its MAC address".into()))?;
+        let (name, _) = split_address(&host.address)?;
+        wake::send(mac, &name)
     }
 }
 

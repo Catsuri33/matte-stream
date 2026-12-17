@@ -7,7 +7,7 @@
 //! quits from the menu, and when the app leaves the screen (the game goes
 //! on on the PC: its tile says "Resume").
 
-use crate::backend::{Game, Host, SessionEvent, Sinks, Status};
+use crate::backend::{Cancel, Error, Game, Host, SessionEvent, Sinks, Status, StreamStats};
 use crate::system::{PlayerEvent, Tone};
 use crate::{background, later, work, Screen, SettingRow, Stream, StreamWindow};
 use matte_sdk::buttons as b;
@@ -28,6 +28,8 @@ const SHIFT: [u16; 2] = [42, 54];
 const RESUME: usize = 0;
 const DISCONNECT: usize = 1;
 const QUIT: usize = 2;
+/// The statistics over the game are asked for this often.
+const STATS_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// What the player measures, and how the network does.
 #[derive(Default)]
@@ -111,10 +113,15 @@ impl Stream {
         let sinks = Sinks { video: std::fs::File::from(OwnedFd::from(video_write)), audio: std::fs::File::from(OwnedFd::from(audio_write)) };
         let (tx, rx) = std::sync::mpsc::channel();
         let (backend, config, id, game_id) = (self.backend.clone(), self.config, host.id.clone(), game.id);
+        // The stream has the network to itself.
+        self.stop_warming();
+        let cancel = Cancel::default();
+        self.starting = Some(cancel.clone());
         work(
-            move || backend.start(&host, game.id, &config, sinks, tx),
+            move || backend.start(&host, game.id, &config, sinks, tx, &cancel),
             move |s, r| match r {
                 Ok(session) if s.epoch == epoch => {
+                    s.starting = None;
                     s.session = Some(session);
                     // What it said while starting, then the rest as it comes.
                     while let Ok(e) = rx.try_recv() {
@@ -132,10 +139,13 @@ impl Stream {
                 }
                 // Left while it started.
                 Ok(session) => background(move || session.stop()),
+                // Back while it started: nothing to say.
+                Err(Error::Cancelled) => {}
                 Err(e) => {
                     log::info!("stream: {name}: {e}");
                     s.app.notify(format!("Game Stream: {name} didn't start: {e}."), Tone::Warning);
                     if s.epoch == epoch {
+                        s.starting = None;
                         s.close_stream();
                         s.open_games_at(id, Some(game_id));
                     }
@@ -306,6 +316,10 @@ impl Stream {
     /// rumble stops. `why`: it ended by itself, and the viewer hears why.
     pub(crate) fn end_game(&mut self, quit: bool, why: Option<String>) {
         let Screen::Playing { host, game, name, .. } = &self.screen else { return };
+        // Still starting: it stops where it is (asking the PC, connecting).
+        if let Some(starting) = self.starting.take() {
+            starting.cancel();
+        }
         let (id, game, name) = (host.clone(), *game, name.clone());
         // First: the session's writes blocked on a pipe fail, so it stops.
         self.close_stream();
@@ -327,13 +341,13 @@ impl Stream {
                 match (quit, &host) {
                     (true, Some(h)) => backend.quit(h).map(|_| h.address.clone()),
                     (_, Some(h)) => Ok(h.address.clone()),
-                    (_, None) => Err(crate::backend::Error::Cancelled),
+                    (_, None) => Err(Error::Cancelled),
                 }
             },
             move |s, r| match r {
                 // The PC says again what it runs: the tiles follow.
                 Ok(address) => s.probe(address, false),
-                Err(crate::backend::Error::Cancelled) => {}
+                Err(Error::Cancelled) => {}
                 Err(e) => s.app.notify(format!("Game Stream: {name} didn't quit: {e}."), Tone::Warning),
             },
         );
@@ -398,7 +412,62 @@ impl Stream {
         ui.set_overlay(overlay);
         ui.set_poor(self.stats.poor);
         ui.set_starting(format!("Starting {name}…").into());
+        let rows = self.live.as_ref().map(|live| stats_rows(live, &self.stats)).unwrap_or_default();
+        let labels: Vec<&str> = rows.iter().map(|r| r.0).collect();
+        let values: Vec<&str> = rows.iter().map(|r| r.1.as_str()).collect();
+        ui.set_stats_labels(labels.join("\n").into());
+        ui.set_stats_values(values.join("\n").into());
     }
+
+    /// The statistics over the game, if chosen: asked of the session every
+    /// second while it streams.
+    pub(crate) fn follow_stats(&mut self) {
+        let want = self.config.stats && self.session.is_some() && matches!(self.screen, Screen::Playing { started: true, .. });
+        if want == self.stats_timer.running() {
+            return;
+        }
+        if want {
+            self.refresh_stats();
+            self.stats_timer.start(slint::TimerMode::Repeated, STATS_EVERY, || crate::with(Stream::refresh_stats));
+        } else {
+            self.stats_timer.stop();
+            self.live = None;
+        }
+    }
+
+    fn refresh_stats(&mut self) {
+        self.live = self.session.as_ref().map(|s| s.stats());
+    }
+}
+
+/// The statistics' lines: the stream from the PC to the screen, then what
+/// went missing on the way.
+fn stats_rows(live: &StreamStats, player: &Stats) -> Vec<(&'static str, String)> {
+    let or_dash = |s: Option<String>| s.unwrap_or_else(|| "—".into());
+    let mut network = or_dash(live.rtt_ms.map(|(rtt, var)| format!("{rtt} ms round trip, ± {var}")));
+    if player.poor {
+        network.push_str(" · struggling");
+    }
+    let mut screen = or_dash(player.latency_us.map(|us| format!("{:.1} ms to the screen", us as f64 / 1000.0)));
+    if let Some(d) = player.dropped.filter(|d| *d > 0) {
+        screen.push_str(&format!(" · {d} dropped"));
+    }
+    let caught_up = match live.catch_ups {
+        0 => "never".to_string(),
+        1 => format!("once · {} pictures skipped", live.skipped),
+        n => format!("{n} times · {} pictures skipped", live.skipped),
+    };
+    vec![
+        ("Video", or_dash(Some(live.video.clone()).filter(|v| !v.is_empty()))),
+        ("Received", format!("{:.1} fps · {:.1} Mb/s", live.fps, live.kbps as f64 / 1000.0)),
+        ("Network", network),
+        ("PC", or_dash(live.host_ms.map(|ms| format!("{ms:.1} ms to capture and encode")))),
+        ("This box", format!("{:.1} ms waiting · {:.1} ms to the player", live.queue_ms, live.write_ms)),
+        ("Player", screen),
+        ("Lost", format!("{} pictures", live.lost)),
+        ("Caught up", caught_up),
+        ("Sound", format!("{} · {} ms waiting", or_dash(Some(live.audio.clone()).filter(|a| !a.is_empty())), live.audio_queued_ms)),
+    ]
 }
 
 #[cfg(test)]
@@ -417,5 +486,34 @@ mod tests {
         assert_eq!(s.line(), "Latency 4.2 ms · 12 pictures dropped · the network is struggling");
         assert_eq!(overlay_rows().len(), 3);
         assert_eq!(overlay_rows()[QUIT].tone, 3);
+    }
+
+    #[test]
+    fn the_statistics_lines() {
+        let live = StreamStats {
+            video: "H.264 · 1920×1080 · 60 fps".into(),
+            fps: 59.94,
+            kbps: 18_400,
+            rtt_ms: Some((3, 1)),
+            host_ms: None,
+            queue_ms: 0.8,
+            write_ms: 12.0,
+            lost: 2,
+            catch_ups: 3,
+            skipped: 41,
+            audio: String::new(),
+            audio_queued_ms: 20,
+        };
+        let player = Stats { latency_us: Some(12_300), dropped: Some(4), poor: true };
+        let rows = stats_rows(&live, &player);
+        let at = |label: &str| rows.iter().find(|r| r.0 == label).map(|r| r.1.clone()).unwrap();
+        assert_eq!(at("Received"), "59.9 fps · 18.4 Mb/s");
+        assert_eq!(at("Network"), "3 ms round trip, ± 1 · struggling");
+        assert_eq!(at("PC"), "—", "it didn't say");
+        assert_eq!(at("This box"), "0.8 ms waiting · 12.0 ms to the player");
+        assert_eq!(at("Player"), "12.3 ms to the screen · 4 dropped");
+        assert_eq!(at("Caught up"), "3 times · 41 pictures skipped");
+        assert_eq!(at("Sound"), "— · 20 ms waiting");
+        assert_eq!(stats_rows(&StreamStats::default(), &Stats::default()).iter().find(|r| r.0 == "Caught up").unwrap().1, "never");
     }
 }

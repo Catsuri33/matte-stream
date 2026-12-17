@@ -1,6 +1,7 @@
 //! How the app asks a PC to stream: the picture's size, its frame rate, the
-//! bit rate and the video codec. Chosen on the Settings screen, kept in
-//! `/data/settings.json`, used for every game.
+//! bit rate and the video codec; and whether its statistics show over the
+//! game. Chosen on the Settings screen, kept in `/data/settings.json`, used
+//! for every game.
 
 use serde::{Deserialize, Serialize};
 
@@ -93,11 +94,15 @@ pub struct StreamConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bitrate_kbps: Option<u32>,
     pub codec: Codec,
+    /// The stream's statistics over the game (what it receives, the time
+    /// each step takes): to see where it lags.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stats: bool,
 }
 
 impl Default for StreamConfig {
     fn default() -> Self {
-        StreamConfig { resolution: Resolution::default(), fps: 60, bitrate_kbps: None, codec: Codec::default() }
+        StreamConfig { resolution: Resolution::default(), fps: 60, bitrate_kbps: None, codec: Codec::default(), stats: false }
     }
 }
 
@@ -142,6 +147,7 @@ pub enum Setting {
     FrameRate,
     Bitrate,
     Codec,
+    Stats,
 }
 
 /// One option of a setting.
@@ -151,7 +157,7 @@ pub struct Choice {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 4] = [Setting::Resolution, Setting::FrameRate, Setting::Bitrate, Setting::Codec];
+    pub const ALL: [Setting; 5] = [Setting::Resolution, Setting::FrameRate, Setting::Bitrate, Setting::Codec, Setting::Stats];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -159,6 +165,7 @@ impl Setting {
             Setting::FrameRate => "Frame rate",
             Setting::Bitrate => "Bit rate",
             Setting::Codec => "Video codec",
+            Setting::Stats => "Statistics",
         }
     }
 
@@ -168,6 +175,7 @@ impl Setting {
             Setting::FrameRate => "Pictures a second. 120 needs a TV that shows them, and a PC that renders them.",
             Setting::Bitrate => "How much the picture may take of the network. Higher is sharper, until the network can't keep up: then the picture stutters.",
             Setting::Codec => "How the picture is compressed. The PC and this box both need to handle it.",
+            Setting::Stats => "What the stream does, over the game: the picture received, the network, and the time each step takes, from the PC to the screen. To see where it lags.",
         }
     }
 
@@ -178,6 +186,7 @@ impl Setting {
             Setting::Bitrate if c.bitrate_kbps.is_none() => format!("Automatic · {}", mbps(c.bitrate())),
             Setting::Bitrate => mbps(c.bitrate()),
             Setting::Codec => c.codec.label().into(),
+            Setting::Stats => on_off(c.stats).into(),
         }
     }
 
@@ -193,6 +202,7 @@ impl Setting {
                 v
             }
             Setting::Codec => Codec::ALL.iter().map(|k| choice(k.label().into(), k.description())).collect(),
+            Setting::Stats => vec![choice("Off".into(), ""), choice("On".into(), "At the top right, during the game and its menu.")],
         }
     }
 
@@ -204,6 +214,7 @@ impl Setting {
             Setting::FrameRate => pos(FRAME_RATES.iter().position(|f| *f == c.fps)),
             Setting::Bitrate => c.bitrate_kbps.map_or(0, |b| pos(BITRATES.iter().position(|m| m * 1000 == b).map(|i| i + 1))),
             Setting::Codec => pos(Codec::ALL.iter().position(|k| *k == c.codec)),
+            Setting::Stats => usize::from(c.stats),
         }
     }
 
@@ -214,7 +225,16 @@ impl Setting {
             Setting::FrameRate => c.fps = FRAME_RATES.get(i).copied().unwrap_or(c.fps),
             Setting::Bitrate => c.bitrate_kbps = i.checked_sub(1).and_then(|i| BITRATES.get(i)).map(|m| m * 1000),
             Setting::Codec => c.codec = Codec::ALL.get(i).copied().unwrap_or(c.codec),
+            Setting::Stats => c.stats = i == 1,
         }
+    }
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on {
+        "On"
+    } else {
+        "Off"
     }
 }
 
@@ -278,6 +298,9 @@ mod tests {
         Setting::Bitrate.choose(&mut c, 0);
         assert_eq!(c.bitrate_kbps, None);
         assert_eq!(Setting::Resolution.choices(&c)[3].label, "4K");
+        assert_eq!(Setting::Stats.value(&c), "Off");
+        Setting::Stats.choose(&mut c, 1);
+        assert_eq!((Setting::Stats.value(&c), c.stats), ("On".to_string(), true));
     }
 
     #[test]
@@ -285,7 +308,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("matte-stream-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(load(&dir), StreamConfig::default());
-        let c = StreamConfig { resolution: Resolution::P2160, fps: 120, bitrate_kbps: Some(50_000), codec: Codec::Hevc };
+        let c = StreamConfig { resolution: Resolution::P2160, fps: 120, bitrate_kbps: Some(50_000), codec: Codec::Hevc, stats: true };
         save(&dir, &c).unwrap();
         assert_eq!(load(&dir), c);
         std::fs::write(dir.join(FILE), r#"{"resolution":"720p","fps":75,"bitrate_kbps":900000}"#).unwrap();

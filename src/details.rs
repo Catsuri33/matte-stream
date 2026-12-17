@@ -2,11 +2,17 @@
 //! achievements, its pictures), found by its name: Sunshine gives nothing
 //! more. Asked of public sources that need no account, in turn: the Steam
 //! Store, GOG, then Wikipedia (apps, games of other stores); Sunshine's
-//! own applications are known here. Kept in `/cache/details`.
+//! own applications are known here. Kept in `/cache/details`, with their
+//! pictures made the size they're shown (`sized`); those go first, the
+//! least recently seen, past `PICTURES_MAX`.
 
+use crate::covers::{self, Cover};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
+use std::time::SystemTime;
 
 /// A found entry is asked again after this long; nothing found, sooner.
 const KEEP_FOUND: u64 = 30 * 24 * 3600;
@@ -14,6 +20,9 @@ const KEEP_NOTHING: u64 = 3 * 24 * 3600;
 /// Achievements shown, screenshots shown.
 pub const TROPHIES: usize = 8;
 pub const SHOTS: usize = 3;
+/// The pictures kept, at most (`/cache` holds the covers too; Matte gives
+/// an app 1 GiB).
+pub const PICTURES_MAX: u64 = 256 << 20;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -54,33 +63,53 @@ pub struct Trophy {
 
 /// Where the details come from: the web, or the demo's made-up ones.
 pub trait Catalog: Send + Sync {
-    fn details(&self, name: &str) -> Option<Details>;
-    /// A picture's bytes (JPEG or PNG).
-    fn picture(&self, url: &str) -> Option<Vec<u8>>;
+    /// `Ok(None)`: no source knows it. `Err`: some couldn't be asked (the
+    /// network, or a source that refused), and none of the others knew it:
+    /// worth asking again, never kept.
+    fn details(&self, name: &str) -> Result<Option<Details>, String>;
+    /// A picture's bytes (JPEG or PNG). `Ok(None)`: there is none there (a
+    /// Steam game without a wide picture). `Err`: it couldn't be asked.
+    fn picture(&self, url: &str) -> Result<Option<Vec<u8>>, String>;
 }
 
 /// The public sources, over HTTPS.
 pub struct Web;
 
 impl Catalog for Web {
-    fn details(&self, name: &str) -> Option<Details> {
+    fn details(&self, name: &str) -> Result<Option<Details>, String> {
         look_up(name, &|url| crate::moonlight::http::fetch(url).map_err(|e| e.to_string()))
     }
 
-    fn picture(&self, url: &str) -> Option<Vec<u8>> {
-        crate::moonlight::http::fetch(url).map_err(|e| log::info!("stream: {url}: {e}")).ok()
+    fn picture(&self, url: &str) -> Result<Option<Vec<u8>>, String> {
+        use crate::backend::Error;
+        match crate::moonlight::http::fetch(url) {
+            Ok(raw) => Ok(Some(raw)),
+            Err(Error::Refused(403 | 404 | 410, _)) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
     }
 }
 
 type Get<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>, String>;
 
-/// The details of `name`, from the first source that knows it.
-pub fn look_up(name: &str, get: Get) -> Option<Details> {
+/// The details of `name`, from the first source that knows it (see
+/// [`Catalog::details`]).
+pub fn look_up(name: &str, get: Get) -> Result<Option<Details>, String> {
+    let failed = std::cell::RefCell::new(None);
     let json = |url: &str| -> Option<Value> {
-        let raw = get(url).map_err(|e| log::info!("stream: details of {name}: {e}")).ok()?;
+        let raw = get(url)
+            .map_err(|e| {
+                log::info!("stream: details of {name}: {e}");
+                *failed.borrow_mut() = Some(e);
+            })
+            .ok()?;
         serde_json::from_slice(&raw).ok()
     };
-    steam(name, &json).or_else(|| gog(name, &json)).or_else(|| wikipedia(name, &json))
+    let found = steam(name, &json).or_else(|| gog(name, &json)).or_else(|| wikipedia(name, &json));
+    match (found, failed.into_inner()) {
+        (None, Some(e)) => Err(e),
+        (found, _) => Ok(found),
+    }
 }
 
 /// Sunshine's own applications, there on every PC: nothing to ask.
@@ -275,18 +304,171 @@ pub fn keep(cache: &Path, name: &str, now: u64, details: &Option<Details>) {
     }
 }
 
-/// A picture, from the cache or the catalog (kept for next time).
-pub fn picture(cache: &Path, catalog: &dyn Catalog, url: &str) -> Option<Vec<u8>> {
+/// The details of `name`: Sunshine's own, kept ones if fresh, else the
+/// catalog's (kept, unless it couldn't be asked). One look-up at a time
+/// for a name: a page opened while the library asks for it waits for that
+/// answer rather than asking again.
+pub fn find(cache: &Path, catalog: &dyn Catalog, name: &str, now: u64) -> Result<Option<Details>, String> {
+    if let Some(d) = sunshine(name) {
+        return Ok(Some(d));
+    }
+    let _turn = Turn::take(format!("details:{}", norm(name)));
+    if let Some(k) = kept(cache, name, now) {
+        return Ok(k);
+    }
+    let found = catalog.details(name)?;
+    keep(cache, name, now, &found);
+    Ok(found)
+}
+
+/// Whether the details of `name` are there, fresh: nothing to ask.
+pub fn known(cache: &Path, name: &str, now: u64) -> bool {
+    sunshine(name).is_some() || kept(cache, name, now).is_some()
+}
+
+/// How a picture is made the size it's shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    /// Cut to fill it exactly.
+    Fill,
+    /// Whole, inside it.
+    Contain,
+}
+
+fn pictures(cache: &Path) -> PathBuf {
+    cache.join("details").join("pictures")
+}
+
+fn sized_path(cache: &Path, url: &str, (w, h): (u32, u32), fit: Fit) -> PathBuf {
     let hash = url.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-    let path = cache.join("details").join("pictures").join(format!("{hash:016x}"));
+    let fit = if fit == Fit::Fill { "" } else { "c" };
+    pictures(cache).join(format!("{hash:016x}-{w}x{h}{fit}"))
+}
+
+/// Pictures the stores don't have, as they said since the app started:
+/// not asked again (the next time it starts, they may have them).
+static MISSING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn missing(url: &str) -> bool {
+    MISSING.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|u| u == url)
+}
+
+/// Whether there's nothing to ask for the picture at `url` at that size:
+/// it's kept, or there is none.
+pub fn settled(cache: &Path, url: &str, size: (u32, u32), fit: Fit) -> bool {
+    missing(url) || sized_path(cache, url, size, fit).exists()
+}
+
+/// The picture at `url`, made `size` (as `fit` says): kept at that size,
+/// so it's only read next time, not made again (a store's wide picture is
+/// 3840 pixels wide: long to read and scale on a TV). Asked once at a time.
+pub fn sized(cache: &Path, catalog: &dyn Catalog, url: &str, size: (u32, u32), fit: Fit) -> Option<Cover> {
+    let path = sized_path(cache, url, size, fit);
+    let _turn = Turn::take(path.to_string_lossy().into_owned());
     if let Ok(raw) = std::fs::read(&path) {
-        return Some(raw);
+        if let Ok(picture) = image::load_from_memory(&raw) {
+            // Seen now: the last to go.
+            let _ = std::fs::File::options().write(true).open(&path).and_then(|f| f.set_modified(SystemTime::now()));
+            let rgba = picture.into_rgba8();
+            let (w, h) = rgba.dimensions();
+            return Some(Cover::clone_from_slice(rgba.as_raw(), w, h));
+        }
+        let _ = std::fs::remove_file(&path);
     }
-    let raw = catalog.picture(url)?;
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, &raw));
+    if missing(url) {
+        return None;
     }
-    Some(raw)
+    let raw = match catalog.picture(url) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => {
+            MISSING.lock().unwrap_or_else(|e| e.into_inner()).push(url.to_string());
+            return None;
+        }
+        Err(e) => {
+            log::info!("stream: {url}: {e}");
+            return None;
+        }
+    };
+    let made = match fit {
+        Fit::Fill => covers::fitted(&raw, size.0, size.1),
+        Fit::Contain => covers::contained(&raw, size.0, size.1),
+    }?;
+    if let Some(file) = to_file(&made) {
+        let _ = std::fs::create_dir_all(pictures(cache)).and_then(|_| std::fs::write(&path, file));
+    }
+    Some(made)
+}
+
+/// A picture to keep: JPEG (the stores' own are), PNG if it has
+/// transparency.
+fn to_file(picture: &Cover) -> Option<Vec<u8>> {
+    let rgba = image::RgbaImage::from_raw(picture.width(), picture.height(), picture.as_bytes().to_vec())?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    if rgba.pixels().all(|p| p.0[3] == 255) {
+        let rgb = image::DynamicImage::ImageRgba8(rgba).into_rgb8();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&rgb).ok()?;
+    } else {
+        rgba.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    }
+    Some(out.into_inner())
+}
+
+/// The pictures kept, down to `max` bytes: the least recently seen go
+/// first. Pictures kept as they came (before they were kept at their
+/// size) go too: nothing reads them any more.
+pub fn trim(cache: &Path, max: u64) {
+    let Ok(dir) = std::fs::read_dir(pictures(cache)) else { return };
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    for entry in dir.flatten() {
+        let path = entry.path();
+        if !entry.file_name().to_string_lossy().contains('-') {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            files.push((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), path));
+        }
+    }
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort_by_key(|f| f.0);
+    for (_, len, path) in files {
+        if total <= max {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= len;
+        }
+    }
+}
+
+/// The keys being worked on (a game's details, a picture), and a wake-up
+/// when one is done.
+static WORKING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static DONE: Condvar = Condvar::new();
+
+/// A key's turn: one thread at a time has it (the library warming its
+/// pages, a page opened, its pictures). Given back when dropped.
+struct Turn(String);
+
+impl Turn {
+    fn take(key: String) -> Turn {
+        let mut working = WORKING.lock().unwrap_or_else(|e| e.into_inner());
+        while working.get_or_insert_with(HashSet::new).contains(&key) {
+            working = DONE.wait(working).unwrap_or_else(|e| e.into_inner());
+        }
+        working.get_or_insert_with(HashSet::new).insert(key.clone());
+        Turn(key)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut working = WORKING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(w) = working.as_mut() {
+            w.remove(&self.0);
+        }
+        DONE.notify_all();
+    }
 }
 
 #[cfg(test)]
@@ -382,7 +564,7 @@ mod tests {
             };
             Ok(body.to_string().into_bytes())
         };
-        let d = look_up("Some game", &get).unwrap();
+        let d = look_up("Some game", &get).unwrap().unwrap();
         assert_eq!((d.source.as_str(), d.description.as_str(), d.developer.as_str()), ("GOG", "From GOG.", "Them"));
     }
 
@@ -391,14 +573,14 @@ mod tests {
     #[ignore = "asks the Steam Store, GOG and Wikipedia"]
     fn the_real_sources() {
         for (name, source) in [("DREDGE", "the Steam Store"), ("Fortnite", "Wikipedia"), ("Celeste", "the Steam Store"), ("Kodi", "Wikipedia")] {
-            let d = Web.details(name).unwrap_or_else(|| panic!("{name}: nothing"));
+            let d = Web.details(name).unwrap().unwrap_or_else(|| panic!("{name}: nothing"));
             eprintln!("{name}: {} · {} · {} · {:?} · {} achievements · hero {:?}", d.source, d.developer, d.released, d.genres, d.achievements, d.hero);
             eprintln!("  {}", d.description);
             assert_eq!(d.source, source, "{name}");
             assert!(!d.description.is_empty(), "{name}");
         }
-        let hero = Web.details("DREDGE").and_then(|d| d.hero).unwrap();
-        assert!(Web.picture(&hero).is_some_and(|raw| crate::covers::fitted(&raw, 1920, 680).is_some()));
+        let hero = Web.details("DREDGE").unwrap().and_then(|d| d.hero).unwrap();
+        assert!(Web.picture(&hero).unwrap().is_some_and(|raw| crate::covers::fitted(&raw, 1920, 680).is_some()));
     }
 
     #[test]
@@ -412,6 +594,102 @@ mod tests {
         keep(&dir, "Nothing", 100, &None);
         assert_eq!(kept(&dir, "Nothing", 200), Some(None));
         assert_eq!(kept(&dir, "Nothing", 100 + KEEP_NOTHING), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A catalog that counts what it's asked, and fails while `down`.
+    #[derive(Default)]
+    struct Counting {
+        asked: std::sync::atomic::AtomicU32,
+        pictures: std::sync::atomic::AtomicU32,
+        down: std::sync::atomic::AtomicBool,
+    }
+
+    impl Catalog for Counting {
+        fn details(&self, name: &str) -> Result<Option<Details>, String> {
+            use std::sync::atomic::Ordering;
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            // Slow, so that a second caller comes while it's asked.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if self.down.load(Ordering::SeqCst) {
+                return Err("no network".into());
+            }
+            Ok((name == "Known").then(|| Details { source: "GOG".into(), ..Default::default() }))
+        }
+
+        fn picture(&self, url: &str) -> Result<Option<Vec<u8>>, String> {
+            self.pictures.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if url.ends_with("none.jpg") {
+                return Ok(None);
+            }
+            let picture = image::RgbImage::from_fn(400, 200, |x, _| image::Rgb([(x % 256) as u8, 80, 160]));
+            let mut png = Vec::new();
+            picture.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+            Ok(Some(png))
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("matte-stream-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn found_once_and_not_kept_when_it_couldnt_be_asked() {
+        use std::sync::atomic::Ordering;
+        let dir = scratch("find");
+        let c = Counting::default();
+        c.down.store(true, Ordering::SeqCst);
+        // No network: said, and not kept as "nothing found".
+        assert_eq!(find(&dir, &c, "Known", 100), Err("no network".into()));
+        assert!(!known(&dir, "Known", 100));
+        c.down.store(false, Ordering::SeqCst);
+        // Two at once (the library warming, a page opened): asked once.
+        std::thread::scope(|s| {
+            let a = s.spawn(|| find(&dir, &c, "Known", 100));
+            let b = s.spawn(|| find(&dir, &c, "Known", 100));
+            assert_eq!(a.join().unwrap().unwrap().unwrap().source, "GOG");
+            assert_eq!(b.join().unwrap().unwrap().unwrap().source, "GOG");
+        });
+        assert_eq!(c.asked.load(Ordering::SeqCst), 2, "once down, then once");
+        assert!(known(&dir, "Known", 100) && known(&dir, "Desktop", 100));
+        // Nothing found is kept too.
+        assert_eq!(find(&dir, &c, "Unknown", 100), Ok(None));
+        assert!(known(&dir, "Unknown", 100));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pictures_are_kept_at_their_size_then_trimmed() {
+        use std::sync::atomic::Ordering;
+        let dir = scratch("sized");
+        let c = Counting::default();
+        let first = sized(&dir, &c, "https://x/a.jpg", (100, 40), Fit::Fill).unwrap();
+        assert_eq!((first.width(), first.height()), (100, 40));
+        assert!(settled(&dir, "https://x/a.jpg", (100, 40), Fit::Fill));
+        assert!(!settled(&dir, "https://x/a.jpg", (100, 40), Fit::Contain));
+        // Next time: read, not asked.
+        let again = sized(&dir, &c, "https://x/a.jpg", (100, 40), Fit::Fill).unwrap();
+        assert_eq!((again.width(), again.height()), (100, 40));
+        assert_eq!(c.pictures.load(Ordering::SeqCst), 1);
+        // Whole inside: its own proportions.
+        let whole = sized(&dir, &c, "https://x/a.jpg", (100, 100), Fit::Contain).unwrap();
+        assert_eq!((whole.width(), whole.height()), (100, 50));
+        // A picture kept as it came, before: it goes. Then the oldest seen.
+        std::fs::write(pictures(&dir).join("0123456789abcdef"), b"old").unwrap();
+        let older = sized_path(&dir, "https://x/a.jpg", (100, 100), Fit::Contain);
+        std::fs::File::options().write(true).open(&older).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        let newer = std::fs::metadata(sized_path(&dir, "https://x/a.jpg", (100, 40), Fit::Fill)).unwrap().len();
+        trim(&dir, newer);
+        assert!(!pictures(&dir).join("0123456789abcdef").exists());
+        assert!(!older.exists());
+        // None there: asked once, then settled for this run.
+        assert!(sized(&dir, &c, "https://x/none.jpg", (100, 40), Fit::Fill).is_none());
+        assert!(sized(&dir, &c, "https://x/none.jpg", (100, 40), Fit::Fill).is_none());
+        assert!(settled(&dir, "https://x/none.jpg", (100, 40), Fit::Fill));
+        assert_eq!(c.pictures.load(Ordering::SeqCst), 3);
+        assert!(settled(&dir, "https://x/a.jpg", (100, 40), Fit::Fill));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

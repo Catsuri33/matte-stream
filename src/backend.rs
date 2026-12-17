@@ -24,7 +24,7 @@ pub struct Host {
     /// key is talked to over TLS. `None`: not paired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_cert: Option<String>,
-    /// For Wake-on-LAN, later.
+    /// Its network card, as it said: Wake-on-LAN wakes it by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
     /// The port for requests over TLS, as the PC said.
@@ -103,10 +103,15 @@ impl std::fmt::Display for Error {
 #[derive(Clone, Default)]
 pub struct Cancel(Arc<CancelInner>);
 
+/// What stops the call when it is cancelled, besides its connection.
+type Hook = Box<dyn FnOnce() + Send>;
+
 #[derive(Default)]
 struct CancelInner {
     cancelled: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
+    /// A library's own wait (a stream's connection being made).
+    hook: Mutex<Option<Hook>>,
 }
 
 impl Cancel {
@@ -114,6 +119,22 @@ impl Cancel {
         self.0.cancelled.store(true, Ordering::SeqCst);
         if let Some(s) = self.0.socket.lock().unwrap().take() {
             let _ = s.shutdown(Shutdown::Both);
+        }
+        let hook = self.0.hook.lock().unwrap().take();
+        if let Some(stop) = hook {
+            stop();
+        }
+    }
+
+    /// What stops the wait under way, if it is cancelled (at once if it
+    /// already is); `None` once there is nothing to stop.
+    pub fn on_cancel(&self, stop: Option<Hook>) {
+        *self.0.hook.lock().unwrap() = stop;
+        if self.cancelled() {
+            let hook = self.0.hook.lock().unwrap().take();
+            if let Some(stop) = hook {
+                stop();
+            }
         }
     }
 
@@ -163,11 +184,24 @@ pub trait StreamBackend: Send + Sync {
 
     /// Start `game` (or go back to it, if the PC is playing it) and stream
     /// it into `sinks`, as `config` says. Blocks until the picture is about
-    /// to come; then `events` hears from the session.
-    fn start(&self, host: &Host, game: u32, config: &StreamConfig, sinks: Sinks, events: Sender<SessionEvent>) -> Result<Box<dyn Session>, Error>;
+    /// to come, or `cancel` stops it ([`Error::Cancelled`]); then `events`
+    /// hears from the session.
+    fn start(
+        &self,
+        host: &Host,
+        game: u32,
+        config: &StreamConfig,
+        sinks: Sinks,
+        events: Sender<SessionEvent>,
+        cancel: &Cancel,
+    ) -> Result<Box<dyn Session>, Error>;
 
     /// Quit the game the PC is playing.
     fn quit(&self, host: &Host) -> Result<(), Error>;
+
+    /// Wake a PC that sleeps or is off (Wake-on-LAN, to its `mac`). Best
+    /// effort: nothing answers, the PC is asked again after.
+    fn wake(&self, host: &Host) -> Result<(), Error>;
 }
 
 /// Where a session writes what the PC sends: the write ends of the
@@ -193,6 +227,33 @@ pub enum SessionEvent {
     Ended(Option<String>),
 }
 
+/// What a stream does, as its session measures it (the player measures the
+/// rest: `PlayerEvent::Progress`). Rates and times are over the last second.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StreamStats {
+    /// "H.264 · 1920×1080 · 60 fps", as the PC sends it.
+    pub video: String,
+    /// Pictures received a second, and the bit rate they make.
+    pub fps: f32,
+    pub kbps: u32,
+    /// The network's round trip and its variation, in ms, if known.
+    pub rtt_ms: Option<(u32, u32)>,
+    /// The PC's time to capture and encode a picture, if it says.
+    pub host_ms: Option<f32>,
+    /// A picture's wait once whole, before the app takes it, and the time
+    /// to hand it to the player (long: the player is behind).
+    pub queue_ms: f32,
+    pub write_ms: f32,
+    /// Pictures the network lost, since the start.
+    pub lost: u64,
+    /// The app catching up with the PC: how often, and the pictures skipped.
+    pub catch_ups: u64,
+    pub skipped: u64,
+    /// "Opus · 48 kHz · 2 channels", and the sound waiting to be decoded.
+    pub audio: String,
+    pub audio_queued_ms: u32,
+}
+
 /// A game being played. Controllers are numbered from 0 (player 1), and
 /// `pads` has bit n set for each one there.
 pub trait Session: Send {
@@ -212,6 +273,9 @@ pub trait Session: Send {
 
     /// Let go of every key and button held: the keyboard and mouse left.
     fn release_all(&self);
+
+    /// What the stream does now, for the statistics over the game.
+    fn stats(&self) -> StreamStats;
 
     /// End the stream; the game goes on on the PC. Blocks a moment.
     fn stop(self: Box<Self>);

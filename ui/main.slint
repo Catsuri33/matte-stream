@@ -53,6 +53,8 @@ export component StreamWindow inherits Window {
     in property <bool> has-backdrop;
     in property <image> backdrop;
     // A game's page (see page.slint).
+    in property <image> soft;
+    in property <bool> has-soft;
     in property <image> hero;
     in property <bool> has-hero;
     in property <bool> has-cover;
@@ -90,6 +92,10 @@ export component StreamWindow inherits Window {
     in property <bool> started;
     in property <bool> overlay;
     in property <bool> poor;
+    // The statistics over the game (Settings > Statistics): their labels
+    // and values, one a line, or "".
+    in property <string> stats-labels;
+    in property <string> stats-values;
     in property <string> starting;
 
     if root.mode == 5: PcPicker {
@@ -123,6 +129,8 @@ export component StreamWindow inherits Window {
     }
 
     if root.mode == 6: GamePage {
+        soft: root.soft;
+        has-soft: root.has-soft;
         hero: root.hero;
         has-hero: root.has-hero;
         cover: root.cover;
@@ -315,6 +323,38 @@ export component StreamWindow inherits Window {
                 font-size: 22px;
                 font-weight: 500;
                 vertical-alignment: center;
+            }
+        }
+    }
+
+    // The statistics, as Matte's own over everything: two columns on a dark
+    // card, under the network's chip if it shows.
+    if root.mode == 4 && root.started && root.stats-labels != "": Rectangle {
+        x: root.width - Theme.margin-x - self.width;
+        y: Theme.margin-y + (!root.overlay && root.poor ? 64px : 0px);
+        width: stats-row.preferred-width;
+        height: stats-row.preferred-height;
+        border-radius: 8px;
+        background: #000000D9;
+        stats-row := HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 12px;
+            padding-bottom: 12px;
+            spacing: 16px;
+            Text {
+                text: root.stats-labels;
+                color: Theme.text-2;
+                font-family: Theme.ui-font;
+                font-size: 20px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.stats-values;
+                color: Theme.text;
+                font-family: Theme.ui-font;
+                font-size: 20px;
+                font-weight: 600;
             }
         }
     }

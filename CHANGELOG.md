@@ -55,8 +55,28 @@ follow [Semantic Versioning](https://semver.org/).
 - `matte-repo.toml`: this repository as a Matte app repository (App Store
   > Repositories > Add, `Catsuri33/matte-stream`), with the key releases
   are signed with.
+- Faster pages: a game's page is made ready once the focus stays on it a
+  moment, and the whole library's in the background (gently, stopped by a
+  game); its pictures come four at a time, over connections kept open, and
+  are kept at the size they're shown (the cache of pictures stays under
+  256 MiB). The library's backdrop stands in for the wide picture, which
+  dissolves in over it.
+- Waking a PC: OK on a PC that doesn't answer, if it ever said its MAC
+  address, wakes it (Wake-on-LAN), then asks it again for a minute.
+- Statistics over the game (Settings > Statistics, off by default), as
+  Matte's own: the video and the bit rate received, the network's round
+  trip, the PC's encoding time, the wait on this box and in the player,
+  the pictures lost, the catch-ups, the sound.
 
 ### Fixed
 
+- A box that decodes slower than the PC sends no longer falls further and
+  further behind: past 60 ms of wait, the app skips to the next key frame
+  and asks the PC for one (at most once a second).
+- Back while a game starts stops it starting (asking the PC, connecting),
+  rather than letting it go on for up to a minute.
+- A game's details that couldn't be asked (no network, a source refusing)
+  are said so on its page, and asked again next time, rather than kept for
+  three days as "nothing found".
 - moonlight-sys: expat 2.11's sources in full (`xcs.c`, its random
   sources): pairing parses XML with it.

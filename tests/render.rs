@@ -424,3 +424,65 @@ fn a_pages_screenshots_are_focused_and_seen_full_screen() {
     assert_eq!(at(&p, PAGE_ROW), FOCUS);
     assert!(!log.contains(r#""type":"close""#), "{log}");
 }
+
+#[test]
+fn the_librarys_pages_are_made_ready_before_theyre_opened() {
+    let data = paired("warm");
+    // The library, no page opened: their details are kept already, but
+    // for It Takes Two's, which couldn't be asked (the demo's has no
+    // network): asked again next time, not kept as "nothing found".
+    let (_, log) = run("warm", &data, "ok");
+    let details = PathBuf::from(format!("{}-cache", data.display())).join("details");
+    assert!(details.join("celeste.json").exists(), "{log}");
+    assert!(details.join("hades-ii.json").exists(), "{log}");
+    assert!(!details.join("it-takes-two.json").exists(), "{log}");
+    // Hades II's wide picture too, made its size.
+    let pictures = std::fs::read_dir(details.join("pictures")).map(|d| d.count()).unwrap_or(0);
+    assert!(pictures >= 1, "{log}");
+}
+
+#[test]
+fn a_page_whose_details_couldnt_be_asked_says_so() {
+    let data = paired("unreachable");
+    // It Takes Two: last of the library, under Stardew Valley.
+    let (_, log) = run("unreachable", &data, "ok down right ok");
+    assert!(log.contains("details of It Takes Two: the Steam Store doesn't answer"), "{log}");
+    let cache = PathBuf::from(format!("{}-cache", data.display()));
+    assert!(!cache.join("details/it-takes-two.json").exists());
+}
+
+#[test]
+fn a_pc_that_sleeps_is_woken() {
+    let data = dir().join("data-wake");
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    // A PC that said its MAC address once, and doesn't answer now.
+    let pc = serde_json::json!([{"id": "OLD", "name": "OLD-PC", "address": "offline.example", "server_cert": "demo", "mac": "a8:a1:59:12:34:56"}]);
+    std::fs::write(data.join("hosts.json"), pc.to_string()).unwrap();
+    let (_, log) = run("wake", &data, "ok");
+    assert!(log.contains("demo: wake OLD-PC (a8:a1:59:12:34:56)"), "{log}");
+    // It still doesn't answer: said, with what to check.
+    assert!(log.contains("OLD-PC didn't wake up"), "{log}");
+}
+
+/// Light pixels in the top right corner, where the statistics show.
+fn light_top_right(p: &Path) -> usize {
+    let shot = image::open(p).unwrap().into_rgb8();
+    (1300..1880).flat_map(|x| (40..400).map(move |y| (x, y))).filter(|&(x, y)| shot.get_pixel(x, y).0.iter().all(|c| *c > 150)).count()
+}
+
+#[test]
+fn the_statistics_show_over_the_game_if_chosen() {
+    // Off, as by default: the game alone.
+    let data = paired("stats-off");
+    let (p, _) = run("stats-off", &data, "ok ok ok");
+    assert_eq!(light_top_right(&p), 0);
+    // On (Settings > Statistics): the stream's, the demo's made-up ones.
+    let data = paired("stats-on");
+    std::fs::write(data.join("settings.json"), r#"{"stats": true}"#).unwrap();
+    let (p, _) = run("stats-on", &data, "ok ok ok");
+    assert!(light_top_right(&p) > 100, "the statistics' text");
+    // And still over the menu.
+    let (p, _) = run("stats-menu", &data, "ok ok ok back");
+    assert!(light_top_right(&p) > 100);
+}

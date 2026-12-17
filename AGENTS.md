@@ -16,9 +16,12 @@ Modelled on `../matte-jellyfin`; read it before inventing a pattern.
 - `src/library.rs`: the library's search, sort and what was played, kept
   in `/data/library.json`.
 - `src/page.rs`: a game's page (its buttons, its pictures made the size
-  they're shown) and the library's backdrop; `src/details.rs`: the games'
+  they're shown, a few at a time), made ready before it's opened (the
+  focused game's, the library's in the background), and the library's
+  backdrop; `src/details.rs`: the games'
   details, from the Steam Store, GOG and Wikipedia (`Catalog`: the web,
-  or the demo's), kept in `/cache/details`.
+  or the demo's), kept in `/cache/details` with their pictures at their
+  size (trimmed to `PICTURES_MAX`).
 - `src/settings.rs`: how games are streamed (`StreamConfig`), its
   Settings rows and options; `src/covers.rs`: the games' covers, cached
   in `/cache` and fitted to a tile.
@@ -27,7 +30,9 @@ Modelled on `../matte-jellyfin`; read it before inventing a pattern.
 - `src/sink.rs`: what a session writes into the player's pipes (IVF, WAV).
 - `src/moonlight/`: nvhttp (`http.rs`: GETs, TLS with a pinned server
   certificate; `nvhttp.rs`: the XML), mDNS (`discover.rs`), the client's
-  identity, pairing through moonlight-sys; `session.rs`, the stream
+  identity, pairing through moonlight-sys; `wake.rs`, Wake-on-LAN;
+  `meter.rs`, the pictures measured and catching up when behind;
+  `session.rs`, the stream
   (moonlight-common-c's callbacks into the pipes, Opus decoded);
   `input.rs`, controllers as Moonlight sends them; `fake.rs`, a fake
   Sunshine that pairs for real and answers `/launch`, for tests.

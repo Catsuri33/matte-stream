@@ -83,7 +83,18 @@ impl StreamBackend for Demo {
 
     /// Started at once, nothing written: the pipes are dropped (a headless
     /// run has no player). What the controllers send is logged.
-    fn start(&self, host: &Host, game: u32, config: &StreamConfig, _sinks: Sinks, events: Sender<SessionEvent>) -> Result<Box<dyn Session>, Error> {
+    fn start(
+        &self,
+        host: &Host,
+        game: u32,
+        config: &StreamConfig,
+        _sinks: Sinks,
+        events: Sender<SessionEvent>,
+        cancel: &Cancel,
+    ) -> Result<Box<dyn Session>, Error> {
+        if cancel.cancelled() {
+            return Err(Error::Cancelled);
+        }
         let playing = match host.status {
             Status::Online { current_game, .. } => current_game,
             _ => 0,
@@ -98,6 +109,11 @@ impl StreamBackend for Demo {
 
     fn quit(&self, host: &Host) -> Result<(), Error> {
         log::info!("demo: quit the game on {}", host.name);
+        Ok(())
+    }
+
+    fn wake(&self, host: &Host) -> Result<(), Error> {
+        log::info!("demo: wake {} ({})", host.name, host.mac.as_deref().unwrap_or("no MAC address"));
         Ok(())
     }
 }
@@ -125,19 +141,39 @@ impl Session for DemoSession {
         log::info!("demo: released the keyboard and mouse");
     }
 
+    /// A stream that caught up once, the same every run.
+    fn stats(&self) -> crate::backend::StreamStats {
+        crate::backend::StreamStats {
+            video: "H.264 · 1920×1080 · 60 fps".into(),
+            fps: 59.9,
+            kbps: 18_400,
+            rtt_ms: Some((3, 1)),
+            host_ms: Some(4.2),
+            queue_ms: 0.8,
+            write_ms: 1.1,
+            lost: 2,
+            catch_ups: 1,
+            skipped: 7,
+            audio: "Opus · 48 kHz · stereo".into(),
+            audio_queued_ms: 20,
+        }
+    }
+
     fn stop(self: Box<Self>) {
         log::info!("demo: stopped");
     }
 }
 
 /// Made-up details for headless runs: Hades II has a full page (as a Steam
-/// game), Celeste a short one, the others none.
+/// game), Celeste a short one, It Takes Two can't be asked (as with no
+/// network), the others none.
 pub struct DemoCatalog;
 
 impl crate::details::Catalog for DemoCatalog {
-    fn details(&self, name: &str) -> Option<crate::details::Details> {
+    fn details(&self, name: &str) -> Result<Option<crate::details::Details>, String> {
         use crate::details::{Details, Trophy};
-        match name {
+        Ok(match name {
+            "It Takes Two" => return Err("the Steam Store doesn't answer".into()),
             "Hades II" => Some(Details {
                 source: "the Steam Store".into(),
                 description: "Battle beyond the Underworld using dark sorcery to take on the Titan of Time in this bewitching sequel to the award-winning rogue-like dungeon crawler.".into(),
@@ -153,25 +189,25 @@ impl crate::details::Catalog for DemoCatalog {
             }),
             "Celeste" => Some(Details { source: "Wikipedia".into(), description: "Celeste is a 2018 platform video game.".into(), ..Default::default() }),
             _ => None,
-        }
+        })
     }
 
     /// Gradients, the size the stores give.
-    fn picture(&self, url: &str) -> Option<Vec<u8>> {
+    fn picture(&self, url: &str) -> Result<Option<Vec<u8>>, String> {
         let n: u8 = url.rsplit(':').next().and_then(|n| n.parse().ok()).unwrap_or(0);
         let (w, h, top, bottom) = match url {
             "demo:hero" => (1920, 620, [60u8, 20, 30], [200u8, 90, 40]),
             u if u.starts_with("demo:trophy:") => (64, 64, [200, 160 - n * 15, 40], [90, 50, 20 + n * 20]),
             u if u.starts_with("demo:shot:") => (600, 338, [30, 40 + n * 40, 90], [180, 100, 60 + n * 30]),
             u if u.starts_with("demo:full:") => (1920, 1080, [30, 40 + n * 40, 90], [180, 100, 60 + n * 30]),
-            _ => return None,
+            _ => return Ok(None),
         };
         let picture = image::RgbImage::from_fn(w, h, |x, y| {
             let t = (x + y) as f32 / (w + h) as f32;
             image::Rgb(std::array::from_fn(|c| (top[c] as f32 + (bottom[c] as f32 - top[c] as f32) * t) as u8))
         });
         let mut png = Vec::new();
-        picture.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
-        Some(png)
+        picture.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        Ok(Some(png))
     }
 }

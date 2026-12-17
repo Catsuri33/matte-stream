@@ -35,6 +35,7 @@ use slint::{ComponentHandle, Image, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use system::{Action, App, Event, RequestText, TextLayout, Tone};
@@ -50,6 +51,10 @@ const BAR_GEAR: usize = 3;
 const PC_COLORS: [u32; 8] = [0x3D6FD9, 0x7B4FD6, 0xC2457A, 0xD9793D, 0x2E9E83, 0x5B8C3A, 0xB8475A, 0x4A7FA8];
 /// The games' grid: the same as `ui/games.slint`'s.
 const GRID_COLUMNS: usize = 7;
+/// A PC woken is asked again this often, this many times (a minute: long
+/// enough for one to start from off).
+const WAKE_EVERY: Duration = Duration::from_secs(3);
+const WAKE_TRIES: usize = 20;
 /// How often held directions on the controllers are looked at.
 const PAD_TICK: Duration = Duration::from_millis(30);
 /// A Choice screen (Matte's `ChoiceScreen`): the height its options
@@ -172,6 +177,8 @@ struct Stream {
     config: StreamConfig,
     /// The addresses asked now.
     asking: HashSet<String>,
+    /// The PCs woken, by address, until they answer.
+    waking: HashSet<String>,
     screen: Screen,
     /// The row, the PC, the game or the option with the focus.
     focus: usize,
@@ -192,6 +199,13 @@ struct Stream {
     /// The library's backdrops (by PC and game), and those asked.
     backdrops: HashMap<(String, u32), Image>,
     backdrop_asked: HashSet<(String, u32)>,
+    /// The focused game whose page is made ready (`page::follow_prefetch`),
+    /// once the focus stays on it a moment.
+    prefetched: Option<(String, u32)>,
+    prefetch_timer: slint::Timer,
+    /// Stops the library's pages being made ready one by one, in the
+    /// background (`page::warm_library`).
+    warming: Arc<AtomicBool>,
     controllers: Controllers,
     /// The controllers, as remotes outside a game.
     pads: nav::Pads,
@@ -206,11 +220,17 @@ struct Stream {
     /// Headless: the pairing, held until the script's `pin` step (the PIN
     /// typed on the PC).
     held: Option<Held>,
+    /// Stops the game being started (Back before its picture comes).
+    starting: Option<Cancel>,
     /// The game streamed, once it started.
     session: Option<Box<dyn backend::Session>>,
     /// The player has a stream of ours open.
     stream_open: bool,
     stats: play::Stats,
+    /// The statistics over the game (Settings > Statistics): the
+    /// session's, asked every second.
+    live: Option<backend::StreamStats>,
+    stats_timer: slint::Timer,
     /// The keyboards and mice are ours (in a game, the menu closed), and
     /// the keys held on them.
     capturing: bool,
@@ -230,6 +250,8 @@ fn with(f: impl FnOnce(&mut Stream)) {
             f(s);
             s.follow_capture();
             s.follow_backdrop();
+            s.follow_prefetch();
+            s.follow_stats();
             s.sync();
         }
     });
@@ -248,6 +270,35 @@ fn background(job: impl FnOnce() + Send + 'static) {
     } else {
         std::thread::spawn(job);
     }
+}
+
+/// `job` for each of `items`, `threads` at a time, in their order (each
+/// thread takes the next): pictures from the web come faster together.
+/// Headless, one after the other: scripts see the same order every run.
+fn each<T: Send>(items: Vec<T>, threads: usize, job: impl Fn(T) + Sync) {
+    if system::headless() || threads <= 1 || items.len() <= 1 {
+        items.into_iter().for_each(job);
+        return;
+    }
+    let n = threads.min(items.len());
+    let queue = std::sync::Mutex::new(items.into_iter());
+    std::thread::scope(|s| {
+        for _ in 0..n {
+            s.spawn(|| loop {
+                let Some(item) = queue.lock().unwrap_or_else(|e| e.into_inner()).next() else { break };
+                job(item);
+            });
+        }
+    });
+}
+
+/// The screen's epoch (`Stream::epoch`), for work off the UI thread: what
+/// is for a screen left stops.
+static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether the screen `epoch` was made for is still the one on screen.
+fn current(epoch: u64) -> bool {
+    EPOCH.load(std::sync::atomic::Ordering::SeqCst) == epoch
 }
 
 /// `job` off the UI thread, then `then` on it (at the next frame, headless).
@@ -295,6 +346,7 @@ impl Stream {
                 let first = match h.status {
                     Status::Online { paired: true, .. } => row("Games", "See its games, and play one.", 3),
                     Status::Online { paired: false, .. } => row("Pair", "Shows a PIN to type on the PC.", 3),
+                    Status::Offline(_) if h.mac.is_some() => row("Wake it", "Wakes the PC over the network, then asks it again.", 2),
                     _ => row("Try again", "Ask the PC again: it may be on now.", 2),
                 };
                 let mut rows = vec![first];
@@ -404,7 +456,7 @@ impl Stream {
                 let cards: Vec<PcCard> = self
                     .hosts
                     .iter()
-                    .map(|h| pc_card(h, self.asking.contains(&h.address)))
+                    .map(|h| pc_card(h, self.asking.contains(&h.address), self.waking.contains(&h.address)))
                     .chain((!self.managing).then(|| PcCard { name: "Add a PC".into(), add: true, ..Default::default() }))
                     .collect();
                 ui.set_pcs(ModelRc::new(VecModel::from(cards)));
@@ -590,13 +642,16 @@ impl Stream {
     /// stream (the game goes on on the PC, to come back to).
     fn away(&mut self) {
         self.discovery = None;
+        self.stop_warming();
+        self.prefetch_timer.stop();
+        self.prefetched = None;
         self.pads = nav::Pads::default();
         self.pad_timer.stop();
         self.end_game(false, None);
         if let Screen::Pairing { cancel, .. } = &self.screen {
             cancel.cancel();
             self.screen = Screen::Hosts;
-            self.epoch += 1;
+            self.bump();
         }
     }
 
@@ -642,6 +697,48 @@ impl Stream {
         );
     }
 
+    /// Wake a PC that doesn't answer (Wake-on-LAN), then ask it again every
+    /// few seconds until it does: a PC takes a while to start.
+    fn wake(&mut self, host: Host) {
+        if !self.waking.insert(host.address.clone()) {
+            return;
+        }
+        let (backend, known) = (self.backend.clone(), self.hosts.clone());
+        let (address, name) = (host.address.clone(), host.name.clone());
+        work(
+            move || {
+                backend.wake(&host)?;
+                // Headless, the demo's PCs answer at once or never.
+                let tries = if system::headless() { 1 } else { WAKE_TRIES };
+                let mut answer = Err(backend::Error::Network("no answer".into()));
+                for i in 0..tries {
+                    if i > 0 {
+                        std::thread::sleep(WAKE_EVERY);
+                    }
+                    answer = backend.probe(&host.address, &known);
+                    if answer.is_ok() {
+                        break;
+                    }
+                }
+                answer
+            },
+            move |s, r| {
+                s.waking.remove(&address);
+                match r {
+                    Ok(host) => {
+                        s.upsert(host);
+                        s.save();
+                        s.app.flash(format!("{name} is awake"), Tone::Success);
+                    }
+                    Err(e) => {
+                        log::info!("stream: waking {name}: {e}");
+                        s.app.notify(format!("Game Stream: {name} didn't wake up: {e}. Is Wake-on-LAN on in its settings?"), Tone::Warning);
+                    }
+                }
+            },
+        );
+    }
+
     /// The PC, new or known (by its id: its address may have changed). Its
     /// row.
     fn upsert(&mut self, host: Host) -> usize {
@@ -659,6 +756,12 @@ impl Stream {
         }
     }
 
+    /// A new epoch: what was asked for the screen before is late.
+    fn bump(&mut self) {
+        self.epoch += 1;
+        EPOCH.store(self.epoch, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn save(&self) {
         if let Err(e) = store::save_hosts(&self.dir, &self.hosts) {
             log::error!("stream: can't save the PCs: {e}");
@@ -669,7 +772,7 @@ impl Stream {
     /// Another screen, the focus on `focus`; what was asked for the one
     /// before is late now.
     fn show(&mut self, screen: Screen, focus: usize) {
-        self.epoch += 1;
+        self.bump();
         self.held = None;
         // Managing the PCs goes on in a PC's options, not further.
         if !matches!(screen, Screen::Hosts | Screen::HostMenu { .. }) {
@@ -772,6 +875,11 @@ impl Stream {
         match host.status {
             Status::Online { paired: true, .. } => self.open_games(host.id),
             Status::Online { paired: false, .. } => self.pair(host),
+            // Off or asleep, and it said how to wake it.
+            Status::Offline(_) if host.mac.is_some() => {
+                self.show_hosts(&host.id);
+                self.wake(host);
+            }
             // Asked again: it may be up now.
             _ => {
                 self.show_hosts(&host.id);
@@ -917,6 +1025,9 @@ impl Stream {
                 if let Screen::Games { games, .. } = &mut s.screen {
                     *games = Some(r);
                 }
+                // Their pages made ready behind, in the order shown.
+                let names = s.shown().into_iter().map(|g| g.name).collect();
+                s.warm_library(names);
                 if let Some(game) = game {
                     s.focus = s.shown().iter().position(|g| g.id == game).unwrap_or(0);
                 }
@@ -1048,8 +1159,9 @@ fn choice_scroll(choices: &[settings::Choice], focus: usize) -> f32 {
 }
 
 /// A PC's card: its name, where it stands, its colour.
-fn pc_card(h: &Host, asking: bool) -> PcCard {
+fn pc_card(h: &Host, asking: bool, waking: bool) -> PcCard {
     let (status, tone, playing) = match &h.status {
+        _ if waking => ("Waking…".to_string(), 0, false),
         _ if asking => ("Asking…".to_string(), 0, false),
         Status::Unknown => (h.address.clone(), 0, false),
         Status::Offline(_) => ("No answer".into(), 2, false),
@@ -1057,7 +1169,7 @@ fn pc_card(h: &Host, asking: bool) -> PcCard {
         Status::Online { paired: true, .. } => ("Paired".into(), 1, false),
         Status::Online { paired: false, .. } => ("Not paired".into(), 0, false),
     };
-    PcCard { name: h.name.clone().into(), status: status.into(), tone, color: pc_color(&h.id), playing, busy: asking, add: false }
+    PcCard { name: h.name.clone().into(), status: status.into(), tone, color: pc_color(&h.id), playing, busy: asking || waking, add: false }
 }
 
 /// A PC's colour: always the same for its id.
@@ -1107,6 +1219,7 @@ fn main() {
         cache: app.cache_dir().to_path_buf(),
         dir,
         asking: HashSet::new(),
+        waking: HashSet::new(),
         screen: Screen::Hosts,
         focus: 0,
         zone: Zone::Main,
@@ -1118,6 +1231,9 @@ fn main() {
         page: page::Page::default(),
         backdrops: HashMap::new(),
         backdrop_asked: HashSet::new(),
+        prefetched: None,
+        prefetch_timer: slint::Timer::default(),
+        warming: Arc::new(AtomicBool::new(false)),
         controllers: Controllers::default(),
         pads: nav::Pads::default(),
         pad_timer: slint::Timer::default(),
@@ -1126,12 +1242,18 @@ fn main() {
         epoch: 0,
         discovery: None,
         held: None,
+        starting: None,
         session: None,
         stream_open: false,
         stats: play::Stats::default(),
+        live: None,
+        stats_timer: slint::Timer::default(),
         capturing: false,
         keys: Vec::new(),
     };
+    // The pictures kept by the pages: down to their room, now and then.
+    let cache = stream.cache.clone();
+    background(move || details::trim(&cache, details::PICTURES_MAX));
     stream.sync();
     STREAM.with(|s| *s.borrow_mut() = Some(stream));
     app.on_event(|event| with(|s| s.event(event)));
@@ -1172,7 +1294,7 @@ mod tests {
     fn a_pcs_card_says_where_it_stands() {
         let mut h = Host { id: "PC1".into(), name: "GAMING-PC".into(), address: "192.168.1.20".into(), ..Default::default() };
         let card = |h: &Host| {
-            let c = pc_card(h, false);
+            let c = pc_card(h, false, false);
             (c.status.to_string(), c.tone, c.playing)
         };
         assert_eq!(card(&h), ("192.168.1.20".into(), 0, false));
@@ -1184,10 +1306,12 @@ mod tests {
         assert_eq!(card(&h), ("Paired".into(), 1, false));
         h.status = Status::Online { paired: true, current_game: 7 };
         assert_eq!(card(&h), ("Paired".into(), 1, true));
-        let asked = pc_card(&h, true);
+        let asked = pc_card(&h, true, false);
         assert!(asked.busy && asked.status == "Asking…");
         // Its colour is its own, every time.
-        assert_eq!(pc_color("PC1"), pc_card(&h, false).color);
+        assert_eq!(pc_color("PC1"), pc_card(&h, false, false).color);
+        let woken = pc_card(&h, false, true);
+        assert!(woken.busy && woken.status == "Waking…");
     }
 
     #[test]

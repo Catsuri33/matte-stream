@@ -63,15 +63,26 @@ pub fn original(cache: &Path, host: &str, game: u32) -> Option<Vec<u8>> {
 /// its own size (scaled by the software renderer, it would be blocky).
 pub fn fitted(raw: &[u8], width: u32, height: u32) -> Option<Cover> {
     let picture = image::load_from_memory(raw).map_err(|e| log::info!("stream: a picture: {e}")).ok()?;
-    let fitted = picture.resize_to_fill(width, height, image::imageops::FilterType::CatmullRom).into_rgba8();
+    let fitted = picture.resize_to_fill(width, height, filter(picture.width(), width)).into_rgba8();
     Some(SharedPixelBuffer::clone_from_slice(fitted.as_raw(), width, height))
+}
+
+/// The sharpest filter, but for a picture made half its size or less (a
+/// store's 3840 pixel wide one): there the plain one looks the same and
+/// takes half the time.
+fn filter(from: u32, to: u32) -> image::imageops::FilterType {
+    if from >= 2 * to {
+        image::imageops::FilterType::Triangle
+    } else {
+        image::imageops::FilterType::CatmullRom
+    }
 }
 
 /// A picture made to fit in `width` x `height`, whole (a screenshot shown
 /// full screen): its own proportions kept.
 pub fn contained(raw: &[u8], width: u32, height: u32) -> Option<Cover> {
     let picture = image::load_from_memory(raw).map_err(|e| log::info!("stream: a picture: {e}")).ok()?;
-    let fitted = picture.resize(width, height, image::imageops::FilterType::CatmullRom).into_rgba8();
+    let fitted = picture.resize(width, height, filter(picture.width(), width)).into_rgba8();
     let (w, h) = fitted.dimensions();
     Some(SharedPixelBuffer::clone_from_slice(fitted.as_raw(), w, h))
 }
@@ -136,10 +147,14 @@ mod tests {
             _: &crate::settings::StreamConfig,
             _: crate::backend::Sinks,
             _: std::sync::mpsc::Sender<crate::backend::SessionEvent>,
+            _: &Cancel,
         ) -> Result<Box<dyn crate::backend::Session>, Error> {
             unreachable!()
         }
         fn quit(&self, _: &Host) -> Result<(), Error> {
+            unreachable!()
+        }
+        fn wake(&self, _: &Host) -> Result<(), Error> {
             unreachable!()
         }
     }

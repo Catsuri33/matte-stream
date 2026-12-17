@@ -400,12 +400,18 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         let config = StreamConfig::default();
         // The PC runs Desktop: another game is refused before asking it.
-        assert_eq!(ml.start(&host, 1093255277, &config, sinks(), tx.clone()).err(), Some(Error::OtherGame));
+        assert_eq!(ml.start(&host, 1093255277, &config, sinks(), tx.clone(), &Cancel::default()).err(), Some(Error::OtherGame));
         assert!(!pc.log().iter().any(|l| l.contains("/launch")));
         // Desktop is resumed, then the stream can't connect.
-        let err = ml.start(&host, 881448767, &config, sinks(), tx).err().expect("nothing to stream from");
+        let err = ml.start(&host, 881448767, &config, sinks(), tx.clone(), &Cancel::default()).err().expect("nothing to stream from");
         assert!(matches!(err, Error::Network(ref why) if why.contains("RTSP")), "{err:?}");
         assert!(pc.log().contains(&"tls /resume:-".to_string()), "{:?}", pc.log());
+        // Cancelled (Back while it starts): nothing more is asked of the PC.
+        let cancel = Cancel::default();
+        cancel.cancel();
+        let asked = pc.log().len();
+        assert_eq!(ml.start(&host, 881448767, &config, sinks(), tx, &cancel).err(), Some(Error::Cancelled));
+        assert_eq!(pc.log().len(), asked, "{:?}", pc.log());
         ml.quit(&host).unwrap();
         assert_eq!(pc.log().last().map(String::as_str), Some("tls /cancel"));
     }
