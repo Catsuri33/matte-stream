@@ -390,3 +390,15 @@ fn a_games_page_has_its_details() {
     let (p, _) = run("page-back", &data, "ok right right ok back");
     assert_eq!(pixel(&p, 588, 350), FOCUS);
 }
+
+#[test]
+fn a_game_quit_on_the_pc_ends_the_stream() {
+    let data = paired("pc-quit");
+    // Resumed, then quit in the game itself: the PC ends the stream.
+    let (p, log) = run("pc-quit", &data, "ok ok ok pc-quit");
+    assert!(log.contains(r#""text":"Steam Big Picture quit on the PC""#), "{log}");
+    assert!(log.contains(r#""type":"close_stream""#) && log.contains("demo: stopped"), "{log}");
+    assert!(!log.contains("demo: quit"), "nothing more to quit: {log}");
+    // Back on the games, on that one.
+    assert_eq!(at(&p, FIRST_GAME), FOCUS);
+}

@@ -6,9 +6,12 @@
 # Usage: tools/sunshine-steam.sh [--dry-run]
 #   --dry-run  print the apps.json it would write; change nothing
 #
-# Each game starts with `setsid steam steam://rungameid/<id>` (detached:
-# Steam runs it); quitting it from Game Stream terminates it (`undo`:
-# pkill of Steam's launch of that game). Its cover is Steam's portrait
+# Each game starts with `steam-game.sh <id>`, written next to apps.json: it
+# asks Steam to start the game, then lasts as long as the game runs. So
+# when the game quits on the PC (its own Quit), Sunshine ends the stream
+# and Game Stream goes back to the games. Quitting it from Game Stream
+# terminates it (`undo`: pkill of Steam's launch of that game); a
+# Disconnect leaves it running. Its cover is Steam's portrait
 # cover (library_600x900.jpg or library_capsule.jpg), converted to PNG
 # (Sunshine takes only PNG) into ~/.config/sunshine/covers/. The games of an
 # earlier run are replaced; other applications (Desktop, ...) are kept, and
@@ -32,6 +35,7 @@ steam=${STEAM:-$HOME/.local/share/Steam}
 sunshine=${SUNSHINE:-$HOME/.config/sunshine}
 apps=$sunshine/apps.json
 covers=$sunshine/covers
+launcher=$sunshine/steam-game.sh
 for tool in jq magick; do
     command -v $tool >/dev/null || { echo "$tool is missing (nix-shell -p jq imagemagick)" >&2; exit 1; }
 done
@@ -62,21 +66,44 @@ for f in "$steam"/steamapps/appmanifest_*.acf; do
     fi
     # Quitting it (Game Stream's Quit) runs `undo`: Steam starts each game
     # under `reaper SteamLaunch AppId=<id> -- ...`, and that process
-    # terminated, the game goes with it. Detached, Sunshine can't stop it
-    # itself. Disconnecting doesn't run it: the game goes on.
-    jq -n --arg id "$id" --arg name "$name" --arg image "$image" \
-        '{name: $name, detached: ["setsid steam steam://rungameid/\($id)"],
+    # terminated, the game goes with it. Disconnecting doesn't run it: the
+    # game goes on.
+    jq -n --arg id "$id" --arg name "$name" --arg image "$image" --arg launcher "$launcher" \
+        '{name: $name, cmd: "\($launcher) \($id)",
           "prep-cmd": [{do: "", undo: "pkill -TERM -f \"SteamLaunch AppId=\($id) --\""}]}
          + (if $image == "" then {} else {"image-path": $image} end)' >> "$games"
 done
 
-# Keep every application but the games of an earlier run, then the games.
-new=$(jq --slurpfile games "$games" \
-    '.apps = ([.apps[] | select((.detached // []) | map(test("steam://rungameid/")) | any | not)] + $games)' "$apps")
+# Keep every application but the games of an earlier run (detached ones
+# from older versions of this script too), then the games.
+new=$(jq --slurpfile games "$games" --arg launcher "$launcher" \
+    '.apps = ([.apps[]
+        | select((.detached // []) | map(test("steam://rungameid/")) | any | not)
+        | select((.cmd // "") | startswith($launcher) | not)] + $games)' "$apps")
 if [ -n "$dry" ]; then
     printf '%s\n' "$new"
     exit 0
 fi
+# The launcher: Steam starts the game, this waits for it to end (Sunshine
+# ends the stream then). Steam may take a while first (an update, the
+# shaders): three minutes. Its own command line doesn't hold the pattern
+# it looks for, so it never finds itself.
+cat > "$launcher" <<'LAUNCHER'
+#!/bin/sh
+# Written by matte-stream's tools/sunshine-steam.sh: Sunshine runs it for a
+# Steam game. It lasts as long as the game runs.
+id=$1
+running() { pgrep -f "SteamLaunch AppId=$id --" >/dev/null; }
+setsid steam "steam://rungameid/$id" >/dev/null 2>&1 &
+waited=0
+until running; do
+    waited=$((waited + 1))
+    [ "$waited" -lt 180 ] || exit 1
+    sleep 1
+done
+while running; do sleep 2; done
+LAUNCHER
+chmod +x "$launcher"
 cp "$apps" "$apps.bak"
 printf '%s\n' "$new" > "$apps"
 echo "$(jq -s length "$games") games in $apps (the old one is $apps.bak)."
