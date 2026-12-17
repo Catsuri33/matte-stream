@@ -1,0 +1,33 @@
+# This repository as a Matte app repository (Matte's
+# docs/apps/repository.md): in the App Store, Repositories > Add, type
+# Catsuri33/matte-stream.
+#
+# Format 2 (Matte decisions 0035 and 0036): Game Stream is a sandboxed
+# app, an OCI artifact on ghcr.io (the App Store installs its `latest`
+# tag), signed with cosign; the box checks every install and every launch
+# with the keys below. Systems older than format 2 refuse this file, and
+# systems without game controllers for apps (`input.gamepad`) refuse the
+# app.
+
+format = 2
+name = "Game Stream for Matte"
+description = "Game Stream, from its own repository."
+homepage = "https://github.com/Catsuri33/matte-stream"
+
+[[apps]]
+id = "dev.catsuri33.stream"
+oci = "ghcr.io/catsuri33/matte-stream"
+name = "Game Stream"
+summary = "Your PC's games on the TV, with your controllers"
+description = "Play the games of a PC running Sunshine: it finds your PCs on the network, pairs with a PIN, shows their games as covers and streams them with the Moonlight protocol, every controller and its rumble included."
+color = "#3B5BDB"
+mono = "Gs"
+icon = "https://raw.githubusercontent.com/Catsuri33/matte-stream/main/stream-tile.png"
+categories = ["games"]
+# The key the release workflow signs with (cosign.pub).
+keys = [{ id = "2026-12", pem = """
+-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE6PwNWQLxLOd896qLR+7qWCNVSf9G
+hq0FJ6eEFLvL5b5MKaiSbEBrb/jXPRZswJs0y3QCxP16IFEbmGb/tntNKQ==
+-----END PUBLIC KEY-----
+""" }]

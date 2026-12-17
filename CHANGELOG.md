@@ -28,6 +28,9 @@ follow [Semantic Versioning](https://semver.org/).
   game: Resume, Disconnect (the game goes on on the PC), Quit the game.
   A "Slow network" chip shows when the network struggles. A PC's options
   can quit the game it runs.
+- `matte-repo.toml`: this repository as a Matte app repository (App Store
+  > Repositories > Add, `Catsuri33/matte-stream`), with the key releases
+  are signed with.
 
 ### Fixed
 
