@@ -104,6 +104,8 @@ impl Stream {
         self.stream_open = true;
         self.stats = Stats::default();
         let name = game.name.clone();
+        self.library.played(&host.id, game.id, crate::library::now());
+        self.save_library();
         self.show(Screen::Playing { host: host.id.clone(), game: game.id, name: name.clone(), started: false, overlay: false }, 0);
         let epoch = self.epoch;
         let sinks = Sinks { video: std::fs::File::from(OwnedFd::from(video_write)), audio: std::fs::File::from(OwnedFd::from(audio_write)) };

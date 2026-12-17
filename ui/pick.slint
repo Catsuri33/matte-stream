@@ -1,0 +1,327 @@
+// The PCs, as profiles on a streaming service: a card each, in its
+// colour, centred in one row; "Add a PC" after them; "Manage PCs" under
+// the row; the settings' gear at the top right.
+
+import { Theme, Icons } from "@matte/theme.slint";
+import { Icon, ActivityIndicator } from "@matte/components.slint";
+
+export struct PcCard {
+    name: string,
+    // Under the name: "Paired", "Not paired", "No answer"...
+    status: string,
+    // The status's colour: 0 plain, 1 success, 2 warning.
+    tone: int,
+    color: color,
+    // A game runs on it.
+    playing: bool,
+    // Asked now.
+    busy: bool,
+    // "Add a PC".
+    add: bool,
+}
+
+// A round button with an icon: white when focused.
+export component RoundButton {
+    in property <string> icon;
+    in property <bool> focused;
+    width: 64px;
+    height: 64px;
+    property <length> grow: root.focused ? 3px : 0px;
+    Rectangle {
+        x: -root.grow;
+        y: -root.grow;
+        width: root.width + 2 * root.grow;
+        height: root.height + 2 * root.grow;
+        border-radius: self.height / 2;
+        background: root.focused ? Theme.focus : #FFFFFF1F;
+        drop-shadow-offset-y: root.focused ? 8px : 0px;
+        drop-shadow-blur: root.focused ? 24px : 0px;
+        drop-shadow-color: root.focused ? #00000080 : transparent;
+        animate x, y, width, height { duration: Theme.focus-move; easing: Theme.ease; }
+    }
+    Icon {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        data: root.icon;
+        size: 30px;
+        color: root.focused ? Theme.ground : Theme.text;
+    }
+}
+
+// A pill with a label: white when focused.
+export component Pill {
+    in property <string> text;
+    in property <bool> focused;
+    height: 64px;
+    width: label.preferred-width + 64px;
+    property <length> grow: root.focused ? 3px : 0px;
+    Rectangle {
+        x: -root.grow;
+        y: -root.grow;
+        width: root.width + 2 * root.grow;
+        height: root.height + 2 * root.grow;
+        border-radius: self.height / 2;
+        background: root.focused ? Theme.focus : #FFFFFF1F;
+        animate x, y, width, height { duration: Theme.focus-move; easing: Theme.ease; }
+    }
+    label := Text {
+        width: root.width;
+        height: root.height;
+        text: root.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: root.focused ? Theme.ground : Theme.text;
+        font-family: Theme.ui-font;
+        font-size: 26px;
+        font-weight: 600;
+    }
+}
+
+// A PC's square: its colour, a screen on it.
+export component PcSquare {
+    in property <color> color;
+    in property <length> size: 200px;
+    in property <bool> glyph: true;
+    width: root.size;
+    height: root.size;
+    Rectangle {
+        border-radius: root.size * 0.14;
+        background: @linear-gradient(160deg, root.color.brighter(0.25) 0%, root.color.darker(0.35) 100%);
+    }
+    if root.glyph: Icon {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        data: Icons.monitor;
+        size: root.size * 0.46;
+        color: #FFFFFFE6;
+    }
+}
+
+component Card {
+    in property <PcCard> card;
+    in property <bool> focused;
+    // Managing the PCs: choosing one opens its options.
+    in property <bool> managing;
+    width: 240px;
+    height: 320px;
+    property <length> size: 200px;
+    property <length> grow: root.focused ? 10px : 0px;
+    Rectangle {
+        x: (root.width - root.size) / 2 - root.grow;
+        y: -root.grow;
+        width: root.size + 2 * root.grow;
+        height: self.width;
+        border-radius: self.width * 0.14;
+        background: root.card.add ? transparent : root.card.color;
+        drop-shadow-offset-y: root.focused ? 16px : 0px;
+        drop-shadow-blur: root.focused ? 36px : 0px;
+        drop-shadow-color: root.focused ? Theme.shadow-2 : transparent;
+        animate x, y, width { duration: Theme.focus-move; easing: Theme.ease; }
+        if !root.card.add: PcSquare {
+            width: parent.width;
+            height: parent.height;
+            size: parent.width;
+            color: root.card.color;
+            glyph: !root.managing;
+        }
+        if root.card.add: Rectangle {
+            border-radius: parent.width * 0.14;
+            border-width: 3px;
+            border-color: Theme.text-3;
+            Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                data: Icons.plus;
+                size: 72px;
+                color: Theme.text-2;
+            }
+        }
+        // Managing: a pencil's place, over a dimmed square.
+        if root.managing && !root.card.add: Rectangle {
+            border-radius: parent.width * 0.14;
+            background: #0E0D0C99;
+            Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                data: Icons.more;
+                size: 64px;
+                color: Theme.text;
+            }
+        }
+        if root.card.playing && !root.managing: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 14px;
+            width: playing.preferred-width + 28px;
+            height: 34px;
+            border-radius: 17px;
+            background: #0E0D0CD9;
+            playing := HorizontalLayout {
+                x: 14px;
+                spacing: 6px;
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    data: Icons.play;
+                    size: 16px;
+                    filled: true;
+                    color: Theme.success;
+                }
+                Text {
+                    text: "Playing";
+                    vertical-alignment: center;
+                    color: Theme.success;
+                    font-family: Theme.ui-font;
+                    font-size: 17px;
+                    font-weight: 600;
+                }
+            }
+        }
+    }
+    if root.focused: Rectangle {
+        x: (root.width - root.size) / 2 - root.grow - 8px;
+        y: -root.grow - 8px;
+        width: root.size + 2 * root.grow + 16px;
+        height: self.width;
+        border-radius: (root.size + 2 * root.grow) * 0.14 + 8px;
+        border-width: 4px;
+        border-color: Theme.focus;
+    }
+    Text {
+        y: root.size + 34px;
+        width: root.width;
+        text: root.card.name;
+        horizontal-alignment: center;
+        overflow: elide;
+        color: root.focused ? Theme.text : Theme.text-2;
+        font-family: Theme.ui-font;
+        font-size: 26px;
+        font-weight: root.focused ? 600 : 500;
+    }
+    HorizontalLayout {
+        y: root.size + 72px;
+        width: root.width;
+        height: 28px;
+        alignment: center;
+        spacing: 8px;
+        if root.card.busy: ActivityIndicator { y: (parent.height - self.height) / 2; size: 20px; }
+        Text {
+            text: root.card.status;
+            vertical-alignment: center;
+            overflow: elide;
+            color: root.card.tone == 1 ? Theme.success : root.card.tone == 2 ? Theme.warning : Theme.text-3;
+            font-family: Theme.ui-font;
+            font-size: 20px;
+            font-weight: 500;
+        }
+    }
+}
+
+export component PcPicker {
+    in property <[PcCard]> cards;
+    // 0 the gear, 1 the cards, 2 Manage PCs.
+    in property <int> zone;
+    in property <int> focused;
+    in property <bool> managing;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> controllers;
+    in property <image> logo;
+    width: 1920px;
+    height: 1080px;
+
+    property <length> pitch: 280px;
+    property <length> card-width: 240px;
+    property <length> row-width: root.cards.length * root.pitch - (root.pitch - root.card-width);
+    property <length> room: root.width - 2 * Theme.margin-x;
+    // Centred; scrolled to keep the focused card on screen when too many.
+    property <length> row-x: root.row-width <= root.room ? (root.width - root.row-width) / 2 : max(Theme.margin-x + root.room - root.row-width, min(Theme.margin-x, root.width / 2 - root.focused * root.pitch - root.card-width / 2));
+
+    // A soft light from the top, in the app's blue.
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: -self.height / 2;
+        width: 2400px;
+        height: 2400px;
+        background: @radial-gradient(circle, #1F2A4D 0%, Theme.ground 65%);
+    }
+
+    Rectangle {
+        x: Theme.margin-x;
+        y: 52px;
+        width: 56px;
+        height: 56px;
+        border-radius: 14px;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.logo;
+        }
+    }
+    RoundButton {
+        x: root.width - Theme.margin-x - self.width;
+        y: 48px;
+        icon: Icons.gear;
+        focused: root.zone == 0;
+    }
+
+    Text {
+        y: 230px;
+        width: root.width;
+        text: root.title;
+        horizontal-alignment: center;
+        color: Theme.text;
+        font-family: Theme.display-font;
+        font-size: 64px;
+        font-weight: 700;
+    }
+    Text {
+        x: (root.width - self.width) / 2;
+        y: 320px;
+        width: 1100px;
+        text: root.subtitle;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        color: Theme.text-3;
+        font-family: Theme.ui-font;
+        font-size: 26px;
+    }
+
+    for c[i] in root.cards: Card {
+        x: root.row-x + i * root.pitch;
+        y: 430px;
+        animate x { duration: Theme.row-scroll; easing: Theme.ease; }
+        card: c;
+        managing: root.managing;
+        focused: root.zone == 1 && root.focused == i;
+    }
+
+    // As Netflix's "Manage profiles": the PCs' options, or done with them.
+    if root.cards.length > 0 && !root.cards[0].add: Pill {
+        x: (root.width - self.width) / 2;
+        y: 820px;
+        text: root.managing ? "Done" : "Manage PCs";
+        focused: root.zone == 2;
+    }
+
+    HorizontalLayout {
+        x: Theme.margin-x;
+        y: root.height - Theme.margin-y - 36px;
+        width: root.room;
+        height: 36px;
+        alignment: center;
+        spacing: 10px;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            data: Icons.gamepad;
+            size: 24px;
+            color: Theme.text-3;
+        }
+        Text {
+            text: root.controllers;
+            vertical-alignment: center;
+            color: Theme.text-3;
+            font-family: Theme.ui-font;
+            font-size: 22px;
+        }
+    }
+}

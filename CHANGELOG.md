@@ -39,6 +39,12 @@ follow [Semantic Versioning](https://semver.org/).
   one from Game Stream closes it on the PC.
 - The games: OK on the one the PC runs offers Resume or Quit the game; on
   another, quitting it then playing, in one step.
+- The looks of Matte's Jellyfin and Encore. The PCs are chosen as
+  profiles, a card each in its own colour, with Manage PCs under them for
+  their options. A PC's games are a library: a bar with a search field,
+  the sort (recently played, A to Z, as on the PC) and the PC, the focused
+  game's cover behind the grid, and a page for the game the PC runs. The
+  settings open from a gear at the top right.
 - `matte-repo.toml`: this repository as a Matte app repository (App Store
   > Repositories > Add, `Catsuri33/matte-stream`), with the key releases
   are signed with.

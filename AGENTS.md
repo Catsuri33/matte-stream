@@ -7,11 +7,14 @@ Modelled on `../matte-jellyfin`; read it before inventing a pattern.
 
 ## Layout
 
-- `src/main.rs`: the state and the screens (PCs, a PC's options, pairing,
-  games, settings); `src/play.rs`: a game being played (the stream, the
+- `src/main.rs`: the state and the screens (the PCs as profiles, a PC's
+  options, pairing, the library, a game's page, settings), the focus
+  (`Zone`: a bar, the cards or games, under them); `src/play.rs`: a game being played (the stream, the
   controllers sent to the PC, its rumble, the menu over the game).
 - `src/nav.rs`: the focus: controllers turned into the remote's actions
   outside a game (with a held direction's repeat), moves in the grid.
+- `src/library.rs`: the library's search, sort and what was played, kept
+  in `/data/library.json`.
 - `src/settings.rs`: how games are streamed (`StreamConfig`), its
   Settings rows and options; `src/covers.rs`: the games' covers, cached
   in `/cache` and fitted to a tile.
@@ -35,7 +38,8 @@ Modelled on `../matte-jellyfin`; read it before inventing a pattern.
   `tools/bindgen.sh` and committed: never edit it.
 - `src/system/`: the app's handle on Matte (`App`, `Event`), and the
   headless `--script` mode (`script.rs`) the tests and screenshots use.
-- `ui/`: Slint files (`games.slint`: the grid); `@matte/*` imports are
+- `ui/`: Slint files (`pick.slint`: the PCs; `library.slint`: the bar over
+  the games; `games.slint`: the grid); `@matte/*` imports are
   Matte's design system (the settings' options are its `ChoiceScreen`).
 - `tests/render.rs`: headless renders, checked pixel by pixel and by what
   the app asked the system for (`request: {...}` log lines).
