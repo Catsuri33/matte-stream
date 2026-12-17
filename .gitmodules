@@ -4,3 +4,6 @@
 [submodule "moonlight-sys/libexpat"]
 	path = moonlight-sys/libexpat
 	url = https://github.com/libexpat/libexpat
+[submodule "moonlight-sys/opus"]
+	path = moonlight-sys/opus
+	url = https://github.com/xiph/opus

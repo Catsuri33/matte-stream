@@ -6,7 +6,7 @@ Thanks for helping. Issues and pull requests are welcome.
 
 You need Rust (stable, at least the `rust-version` in `Cargo.toml`), a C
 compiler, perl and make (for OpenSSL, built from source), and zstd. The
-submodules hold moonlight-common-c and expat: clone with
+submodules hold moonlight-common-c, expat and libopus: clone with
 `--recurse-submodules`, or run `git submodule update --init --recursive`.
 The Matte crates are fetched from Git at the commit `Cargo.toml` pins.
 
@@ -43,10 +43,12 @@ tools/screenshots.sh                             # regenerate docs/screenshots/
    `COSIGN_PRIVATE_KEY` secret, and pushes an OCI index of both as `X.Y.Z`
    and `latest`.
 
-## Updating moonlight-common-c or expat
+## Updating moonlight-common-c, expat or libopus
 
-Both are submodules of `moonlight-sys/`, pinned by hand (expat at a release
-tag). After moving moonlight-common-c, regenerate the bindings and commit
+All three are submodules of `moonlight-sys/`, pinned by hand (expat and
+libopus at a release tag). libopus is built from its own lists of sources
+(`*_sources.mk`), so a new release needs nothing else unless a list is
+renamed. After moving moonlight-common-c, regenerate the bindings and commit
 them with it:
 
 ```sh
