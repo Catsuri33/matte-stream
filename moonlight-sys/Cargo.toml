@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.96"
 license = "GPL-3.0-or-later"
-description = "moonlight-common-c (the Moonlight protocol: streaming, input, pairing), built statically with expat and a vendored OpenSSL"
+description = "moonlight-common-c (the Moonlight protocol: streaming, input, pairing), built statically with expat, libopus and a vendored OpenSSL"
 publish = false
 links = "moonlight-common-c"
 build = "build.rs"
@@ -23,6 +23,15 @@ include = [
     "moonlight-common-c/nanors/LICENSE",
     "libexpat/expat/lib/**",
     "libexpat/expat/COPYING",
+    "opus/*.mk",
+    "opus/COPYING",
+    "opus/include/**",
+    "opus/src/**",
+    "opus/celt/*.c",
+    "opus/celt/*.h",
+    "opus/silk/*.c",
+    "opus/silk/*.h",
+    "opus/silk/float/**",
 ]
 
 [dependencies]

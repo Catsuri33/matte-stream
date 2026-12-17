@@ -1,7 +1,7 @@
 //! moonlight-common-c, built statically (see build.rs): the raw API in
 //! [`ffi`], generated from `Limelight.h` by `tools/bindgen.sh`, and safe
-//! wrappers for what needs no session.
-//!
+//! wrappers for what needs no session; and libopus (`opus`), which decodes
+//! the sound the PC sends.//!
 //! The library keeps one connection's state in globals: one session at a
 //! time, which is all a TV plays.
 
@@ -15,6 +15,8 @@ use openssl_sys as _;
 pub mod ffi {
     include!("bindings.rs");
 }
+
+pub mod opus;
 
 /// A C string the library owns for its whole life.
 fn static_str(s: *const c_char) -> &'static str {
