@@ -50,7 +50,7 @@ impl StreamBackend for Demo {
     fn games(&self, _host: &Host) -> Result<Vec<Game>, Error> {
         let names =
             ["Desktop", "Steam Big Picture", "Hades II", "Forza Horizon 5", "Celeste", "Hollow Knight: Silksong", "Balatro", "Stardew Valley", "It Takes Two"];
-        Ok(names.iter().enumerate().map(|(i, n)| Game { id: i as u32 + 1, name: (*n).into(), hdr: i == 3 }).collect())
+        Ok(names.iter().enumerate().map(|(i, n)| Game { id: i as u32 + 1, name: (*n).into() }).collect())
     }
 
     /// A gradient for the games, none for Desktop and Steam Big Picture:

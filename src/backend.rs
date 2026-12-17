@@ -58,7 +58,6 @@ pub enum Status {
 pub struct Game {
     pub id: u32,
     pub name: String,
-    pub hdr: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -10,7 +10,6 @@ export struct GameTile {
     cover: image,
     // Running on the PC: choosing it goes back to it.
     playing: bool,
-    hdr: bool,
 }
 
 // The cover's size: `covers::WIDTH` and `HEIGHT`, which make them so.
@@ -105,11 +104,6 @@ export component GameCard {
             text: "Playing";
             icon: Icons.play;
             color: Theme.success;
-        }
-        if root.tile.hdr: Badge {
-            x: parent.width - self.width - 12px;
-            y: parent.height - self.height - 12px;
-            text: "HDR";
         }
     }
     if root.focused: Rectangle {
