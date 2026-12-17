@@ -23,8 +23,34 @@ and on what Matte gives an app for games:
 | ![The menu over a game: Resume, Disconnect, Quit the game](docs/screenshots/menu.png) | |
 
 > **Status: early.** It finds your PCs, pairs with them and plays their
-> games, with your controllers. Not yet in Matte's App Store: see the
-> roadmap below.
+> games, with your controllers. Not yet in Matte's own repository: add
+> this one (see Install). Roadmap below.
+
+## Install
+
+Game Stream needs a Matte with game controllers for apps and realtime
+streams (decisions 0065 and 0066); an older box refuses to install it.
+
+On the box: open **App Store**, then **Repositories > Add**, and type
+`Catsuri33/matte-stream`. Pick **Game Stream**, then **Install**. The App
+Store installs the latest release (`ghcr.io/catsuri33/matte-stream:latest`),
+checks its signature and puts it on Home; it says when an update is out.
+
+Game Stream runs sandboxed: in a container of its own, with the network,
+its own storage and the controllers while it is on screen (Settings > Apps
+shows it under *Sandboxed apps*). Its releases are signed; the box checks
+the signature at every install and every launch.
+
+On the PC: install [Sunshine](https://github.com/LizardByte/Sunshine) and
+add your games in its web page, under *Applications*. Open Game Stream,
+pick the PC (or add it by address): it shows a PIN, to type in
+Sunshine's web page, under *PIN*.
+
+By hand, from a shell on the box:
+
+```sh
+matte-appctl install ghcr.io/catsuri33/matte-stream:latest --repo matte-repo.toml
+```
 
 ## Roadmap
 
