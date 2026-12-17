@@ -7,14 +7,21 @@ Modelled on `../matte-jellyfin`; read it before inventing a pattern.
 
 ## Layout
 
-- `src/main.rs`: the state and the screens (PCs, pairing, games).
+- `src/main.rs`: the state and the screens (PCs, a PC's options, pairing,
+  games, settings).
+- `src/nav.rs`: the focus: controllers turned into the remote's actions
+  outside a game (with a held direction's repeat), moves in the grid.
+- `src/settings.rs`: how games are streamed (`StreamConfig`), its
+  Settings rows and options; `src/covers.rs`: the games' covers, cached
+  in `/cache` and fitted to a tile.
 - `src/backend.rs`: what a streaming protocol gives the screens
   (`StreamBackend`): Moonlight now, others later.
 - `src/moonlight/`: nvhttp (`http.rs`: GETs, TLS with a pinned server
   certificate; `nvhttp.rs`: the XML), mDNS (`discover.rs`), the client's
   identity, pairing through moonlight-sys; `fake.rs`, a fake Sunshine that
   pairs for real, for tests.
-- `src/demo.rs`: the made-up PC of headless runs; `src/store.rs`: `hosts.json`.
+- `src/demo.rs`: the made-up PC of headless runs (its covers are
+  gradients); `src/store.rs`: `hosts.json`.
 - `src/platform.rs`: Matte's `examples/hello-sandboxed/src/platform.rs`,
   copied unchanged (kept out of rustfmt). Never edit it here.
 - `moonlight-sys/`: moonlight-common-c (with its enet and nanors) and
@@ -23,7 +30,8 @@ Modelled on `../matte-jellyfin`; read it before inventing a pattern.
   `tools/bindgen.sh` and committed: never edit it.
 - `src/system/`: the app's handle on Matte (`App`, `Event`), and the
   headless `--script` mode (`script.rs`) the tests and screenshots use.
-- `ui/`: Slint files; `@matte/*` imports are Matte's design system.
+- `ui/`: Slint files (`games.slint`: the grid); `@matte/*` imports are
+  Matte's design system (the settings' options are its `ChoiceScreen`).
 - `tests/render.rs`: headless renders, checked pixel by pixel and by what
   the app asked the system for (`request: {...}` log lines).
 - `tools/`: `version.sh`, `payload.sh` (static payload), `oci.sh` (local
@@ -67,8 +75,9 @@ Nix's compiler wrapper warns about `_FORTIFY_SOURCE` in debug builds: noise.
 - English for code, comments and docs; comments say why.
 - Every call to the system is best effort: log and go on.
 - Never contact a real PC in tests: headless runs and fakes only. Headless
-  runs use `demo.rs`; its pairing ends at the script's `pin` step, and
-  `text:<address>` types on the system keyboard.
+  runs use `demo.rs`; its pairing ends at the script's `pin` step,
+  `text:<address>` types on the system keyboard, and `pad:<button>`
+  presses a controller's button (`south`, `east`, `back`, a direction).
 - Names resolve in the sandbox through DNS only: a static glibc (2.34 and
   later) carries its DNS resolver and reads `/etc/resolv.conf`, which
   Matte gives an app with `network` (decision 0037); the linker's

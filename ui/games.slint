@@ -1,0 +1,159 @@
+// A PC's games as a grid of covers (3:4, as Sunshine's box art), the one
+// running on the PC marked.
+
+import { Theme, Icons } from "@matte/theme.slint";
+import { Icon } from "@matte/components.slint";
+
+export struct GameTile {
+    name: string,
+    has-cover: bool,
+    cover: image,
+    // Running on the PC: choosing it goes back to it.
+    playing: bool,
+    hdr: bool,
+}
+
+// The cover's size: `covers::WIDTH` and `HEIGHT`, which make them so.
+global Tile {
+    out property <length> width: 208px;
+    out property <length> height: 277px;
+    // The name under it.
+    out property <length> caption: 56px;
+}
+
+// A small label over a cover's corner.
+component Badge {
+    in property <string> text;
+    in property <string> icon;
+    in property <color> color: Theme.text;
+    height: 36px;
+    Rectangle {
+        border-radius: 18px;
+        background: #0E0D0CD9;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 14px;
+        spacing: 6px;
+        if root.icon != "": Icon {
+            y: (parent.height - self.height) / 2;
+            data: root.icon;
+            size: 18px;
+            filled: true;
+            color: root.color;
+        }
+        Text {
+            text: root.text;
+            color: root.color;
+            font-family: Theme.ui-font;
+            font-size: 18px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component GameCard {
+    in property <GameTile> tile;
+    in property <bool> focused;
+    width: Tile.width;
+    height: Tile.height + Tile.caption;
+    // Focused, it grows from its centre, as a poster on Home.
+    property <length> grow: root.focused ? 10px : 0px;
+    Rectangle {
+        x: -root.grow;
+        y: -root.grow;
+        width: Tile.width + 2 * root.grow;
+        height: Tile.height + 2 * root.grow;
+        border-radius: Theme.radius-chip;
+        clip: true;
+        background: Theme.surface-2;
+        drop-shadow-offset-y: root.focused ? 16px : 0px;
+        drop-shadow-blur: root.focused ? 36px : 0px;
+        drop-shadow-color: root.focused ? Theme.shadow-2 : transparent;
+        animate x, y, width, height { duration: Theme.focus-move; easing: Theme.ease; }
+        if root.tile.has-cover: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.tile.cover;
+            image-fit: fill;
+        }
+        // No cover: the game's name, big, on the tile.
+        if !root.tile.has-cover: VerticalLayout {
+            padding: 24px;
+            spacing: 20px;
+            alignment: center;
+            Icon {
+                x: (parent.width - self.width) / 2;
+                data: Icons.gamepad;
+                size: 56px;
+                color: Theme.text-3;
+            }
+            Text {
+                text: root.tile.name;
+                color: Theme.text-2;
+                font-family: Theme.display-font;
+                font-size: 28px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        if root.tile.playing: Badge {
+            x: 12px;
+            y: 12px;
+            text: "Playing";
+            icon: Icons.play;
+            color: Theme.success;
+        }
+        if root.tile.hdr: Badge {
+            x: parent.width - self.width - 12px;
+            y: parent.height - self.height - 12px;
+            text: "HDR";
+        }
+    }
+    if root.focused: Rectangle {
+        x: -root.grow - 6px;
+        y: -root.grow - 6px;
+        width: Tile.width + 2 * root.grow + 12px;
+        height: Tile.height + 2 * root.grow + 12px;
+        border-radius: Theme.radius-chip + 6px;
+        border-width: 4px;
+        border-color: Theme.focus;
+    }
+    Text {
+        y: Tile.height + 22px;
+        width: Tile.width;
+        text: root.tile.name;
+        overflow: elide;
+        color: root.focused ? Theme.text : Theme.text-2;
+        font-family: Theme.ui-font;
+        font-size: 22px;
+        font-weight: root.focused ? 600 : 500;
+    }
+}
+
+// The grid: it scrolls to keep the focused row on screen.
+export component GameGrid inherits Rectangle {
+    in property <[GameTile]> games;
+    in property <int> focused;
+    // The same as `GRID_COLUMNS` in main.rs, which moves the focus.
+    in property <int> columns: 7;
+    // Room for the focused card's growth and ring.
+    property <length> pad: 20px;
+    property <length> gap: (root.width - 2 * root.pad - root.columns * Tile.width) / (root.columns - 1);
+    property <length> row-height: Tile.height + Tile.caption + 40px;
+    property <int> focused-row: floor(root.focused / root.columns);
+    property <length> scroll: max(0px, (root.focused-row + 1) * root.row-height - root.height + root.pad);
+    clip: true;
+    Rectangle {
+        y: root.pad - root.scroll;
+        animate y { duration: Theme.row-scroll; easing: Theme.ease; }
+        for g[i] in root.games: GameCard {
+            x: root.pad + mod(i, root.columns) * (Tile.width + root.gap);
+            y: floor(i / root.columns) * root.row-height;
+            tile: g;
+            focused: root.focused == i;
+        }
+    }
+}
