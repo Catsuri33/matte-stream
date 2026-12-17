@@ -22,10 +22,6 @@ and on what Matte gives an app for games:
 | ![A PC's games](docs/screenshots/games.png) | ![The streaming settings](docs/screenshots/settings.png) |
 | ![The menu over a game: Resume, Disconnect, Quit the game](docs/screenshots/menu.png) | |
 
-> **Status: early.** It finds your PCs, pairs with them and plays their
-> games, with your controllers. Not yet in Matte's own repository: add
-> this one (see Install). Roadmap below.
-
 ## Install
 
 Game Stream needs a Matte with game controllers for apps and realtime
@@ -51,18 +47,6 @@ By hand, from a shell on the box:
 ```sh
 matte-appctl install ghcr.io/catsuri33/matte-stream:latest --repo matte-repo.toml
 ```
-
-## Roadmap
-
-1. ~~The app's skeleton: the start screen, CI, releases~~
-2. ~~moonlight-common-c, built into the app (`moonlight-sys`)~~
-3. ~~PCs: found on the network or added by address, paired with a PIN, their
-   games listed~~
-4. ~~The screens: PCs, games, settings (resolution, frame rate, bit rate,
-   codec), with the remote or a controller~~
-5. ~~Playing: the picture, the sound, the controllers and their rumble, the
-   menu over the game~~
-6. In Matte's App Store
 
 ## Build it
 
