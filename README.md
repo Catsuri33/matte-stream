@@ -15,8 +15,8 @@ and on what Matte gives an app for games:
   most USB and Bluetooth pads, the same layout for all;
 - **a keyboard and a mouse or touchpad**, wired or Bluetooth, as they are
   (`input.keyboard` and `input.mouse`, decision 0069): every key goes to
-  the PC, which applies its own layout. Ctrl+Alt+Shift+Q opens the menu
-  over the game, Ctrl+Alt+Esc goes Home;
+  the PC, which applies its own layout. Ctrl+Alt+Shift+Q (QWERTY or
+  AZERTY) opens the menu over the game, Ctrl+Alt+Esc goes Home;
 - **a realtime video stream**: each picture is shown as soon as it is
   decoded, by the box's hardware decoder (decision 0066);
 - **the TV's game mode** while you play, when the TV has one (decision 0068).

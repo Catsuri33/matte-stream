@@ -236,6 +236,9 @@ fn ctrl_alt_shift_q_opens_the_menu() {
     assert!(log.find(r#"{"keyboard":true,"mouse":true,"type":"capture_input"}"#).is_some_and(|t| t < given), "{log}");
     assert!(log.contains("demo: released the keyboard and mouse"), "{log}");
     assert_eq!(pixel(&p, 900, 270), FOCUS);
+    // On an AZERTY keyboard Q is where QWERTY has A (KEY_A, 30).
+    let (_, log) = run("keyboard-menu-azerty", &data, "ok right ok ok key:29 key:56 key:42 key:30");
+    assert!(log.contains("demo: released the keyboard and mouse") && !log.contains("demo: key 30"), "{log}");
     // Closed with Back, the game has them again.
     let (_, log) = run("keyboard-menu-closed", &data, "ok right ok ok key:29 key:56 key:42 key:16 back key:57");
     assert!(log.contains("demo: key 57 down"), "{log}");
