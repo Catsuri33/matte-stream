@@ -45,7 +45,9 @@ shows it under *Sandboxed apps*). Its releases are signed; the box checks
 the signature at every install and every launch.
 
 On the PC: install [Sunshine](https://github.com/LizardByte/Sunshine) and
-add your games in its web page, under *Applications*. Open Game Stream,
+add your games in its web page, under *Applications*. On Linux,
+`tools/sunshine-steam.sh` adds every installed Steam game with its cover
+(then `systemctl --user restart sunshine`). Open Game Stream,
 pick the PC (or add it by address): it shows a PIN, to type in
 Sunshine's web page, under *PIN*.
 
